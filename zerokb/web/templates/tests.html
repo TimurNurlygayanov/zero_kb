@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}Test cases{% endblock %}
+{% block content %}
+<h1>Test cases</h1>
+<p class="lead">Grouped by business flow, ordered by priority.</p>
+{% for g in groups %}
+<h2>{{ g.flow }}</h2>
+{% for a in g["items"] %}
+<div class="card" id="{{ a.ref }}">
+  <div class="head">
+    <span class="chip {{ (a.priority or '') | lower }}">{{ a.priority }}</span>
+    <span class="ref">{{ a.ref }}</span>
+    <span class="title">{{ a.title }}</span>
+    {% set auto = a.fields_parsed.get('automated', 'no') %}
+    <span class="chip {{ 'green' if auto in ('unit','integration','e2e') else ('yellow' if auto == 'partial' else 'red') }}">
+      automated: {{ auto }}</span>
+  </div>
+  <div class="meta">
+    story: {% if a.fields_parsed.get('story') %}<a href="{{ link('story_ref', a.fields_parsed.story) }}">{{ a.fields_parsed.story }}</a>{% else %}—{% endif %}
+    {% if a.fields_parsed.get('automated_ref') %} · test file: <code>{{ a.fields_parsed.automated_ref }}</code>{% endif %}
+    {% if a.fields_parsed.get('combination') and a.fields_parsed.combination != 'happy path' %}
+      · combination: {{ a.fields_parsed.combination }}{% endif %}
+  </div>
+  <p class="muted">Preconditions: {{ a.fields_parsed.get('preconditions', '—') }}</p>
+  <ol class="steps">{% for s in a.fields_parsed.get('steps', []) %}<li>{{ s }}</li>{% endfor %}</ol>
+  <p><strong>Expected:</strong> {{ a.fields_parsed.get('expected_result', '') }}</p>
+  {{ evidence(citations_by_artifact.get(a.id, []), link) }}
+</div>
+{% endfor %}
+{% else %}
+<p class="muted">No verified test cases yet.</p>
+{% endfor %}
+{% endblock %}

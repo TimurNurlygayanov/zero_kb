@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Coverage{% endblock %}
+{% block content %}
+<h1>Coverage</h1>
+
+<div class="grid">
+  <div class="statbox"><div class="n">{{ d.summary.stories }}</div>
+    <div class="label">user stories</div></div>
+  <div class="statbox"><div class="n">{{ d.summary.pct_with_tests }}%</div>
+    <div class="label">stories with test cases</div>
+    <div class="bar"><div style="width: {{ d.summary.pct_with_tests }}%"></div></div></div>
+  <div class="statbox"><div class="n">{{ d.summary.pct_auto }}%</div>
+    <div class="label">stories fully automated</div>
+    <div class="bar"><div style="width: {{ d.summary.pct_auto }}%"></div></div></div>
+  <div class="statbox"><div class="n">{{ d.summary.tests_auto }}/{{ d.summary.tests }}</div>
+    <div class="label">test cases automated</div></div>
+  {% if d.summary.branch_total %}
+  <div class="statbox"><div class="n">{{ d.summary.pct_branch }}%</div>
+    <div class="label">branch combinations covered
+      ({{ d.summary.branch_covered }}/{{ d.summary.branch_total }})</div>
+    <div class="bar"><div style="width: {{ d.summary.pct_branch }}%"></div></div></div>
+  {% endif %}
+</div>
+
+<h2>Heat map</h2>
+<p class="lead">One cell per user story — click a cell to read it.</p>
+<div class="legend">
+  <span class="cell green">&nbsp;</span> all tests automated
+  <span class="cell yellow">&nbsp;</span> partly automated
+  <span class="cell red">&nbsp;</span> tests exist, none automated
+  <span class="cell none">&nbsp;</span> no tests yet
+</div>
+{% for row in d.matrix %}
+<div class="heatrow">
+  <span class="flowname">{{ row.flow.name }}</span>
+  <span class="heatcells">
+    {% for sr in row.stories %}
+    <a class="cell {{ sr.state }}" href="{{ link('story_ref', sr.story.ref) }}"
+       title="{{ sr.story.ref }} — {{ sr.story.title }} ({{ sr.n_auto }}/{{ sr.n_tests }} automated)">
+       {{ sr.story.ref.rsplit('-', 1)[-1] }}</a>
+    {% endfor %}
+    {% if not row.stories %}<span class="muted">no stories yet</span>{% endif %}
+  </span>
+  {% if row.branch_total %}
+  <span class="muted">branches {{ row.branch_covered }}/{{ row.branch_total }}</span>
+  {% endif %}
+</div>
+{% else %}
+<p class="muted">No flows mapped yet.</p>
+{% endfor %}
+
+{% if d.uncovered_stories %}
+<h2>Not covered</h2>
+<table>
+<tr><th>Flow</th><th>Story</th><th>Problem</th></tr>
+{% for u in d.uncovered_stories %}
+<tr>
+  <td>{{ u.flow }}</td>
+  <td><a href="{{ link('story_ref', u.story.ref) }}">{{ u.story.ref }}</a> — {{ u.story.title }}</td>
+  <td><span class="chip {{ u.state }}">{{ 'no tests' if u.state == 'none' else 'not automated' }}</span></td>
+</tr>
+{% endfor %}
+</table>
+{% endif %}
+
+{% if d.uncovered_combos %}
+<h2>Branch combinations without a test</h2>
+<table>
+<tr><th>Flow</th><th>Combination</th></tr>
+{% for u in d.uncovered_combos %}
+<tr><td>{{ u.flow }}</td><td>{{ u.combination }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endblock %}

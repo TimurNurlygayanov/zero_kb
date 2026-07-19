@@ -1,0 +1,7 @@
+{% macro evidence(citations, link) -%}
+{% if citations %}<div class="evidence">Evidence:
+  {% for c in citations %}
+    <a href="{{ link('chunk', c.chunk_id) }}#L{{ c.line_start }}">{{ c.file_path }}:{{ c.line_start }}</a>
+  {% endfor %}
+</div>{% endif %}
+{%- endmacro %}

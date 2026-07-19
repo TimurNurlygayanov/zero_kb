@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}User stories{% endblock %}
+{% block content %}
+<h1>User stories</h1>
+<p class="lead">Grouped by business flow. Groups and items ordered by priority.</p>
+{% for g in groups %}
+<h2>{{ g.flow }}</h2>
+{% for a in g["items"] %}
+<div class="card" id="{{ a.ref }}">
+  <div class="head">
+    <span class="chip {{ (a.priority or '') | lower }}">{{ a.priority }}</span>
+    <span class="ref">{{ a.ref }}</span>
+    <span class="title">{{ a.title }}</span>
+  </div>
+  <div class="meta">service: {{ a.fields_parsed.get('service_s', '—') }}
+    {% if tests_by_story.get(a.ref) %}
+    · tests: {% for t in tests_by_story[a.ref] %}<a href="{{ link('test_ref', t.ref) }}">{{ t.ref }}</a>{{ ", " if not loop.last }}{% endfor %}
+    {% endif %}
+  </div>
+  <p>{{ a.fields_parsed.get('story', '') }}</p>
+  {% if a.fields_parsed.get('main_steps') %}
+  <ol class="steps">{% for s in a.fields_parsed.main_steps %}<li>{{ s }}</li>{% endfor %}</ol>
+  {% endif %}
+  {{ evidence(citations_by_artifact.get(a.id, []), link) }}
+</div>
+{% endfor %}
+{% else %}
+<p class="muted">No verified stories yet.</p>
+{% endfor %}
+{% endblock %}

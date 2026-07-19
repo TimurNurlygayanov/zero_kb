@@ -1,0 +1,15 @@
+# project workspace holds inputs (private repos!) and generated KB — never commit
+workspace/
+project.yaml
+
+.claude/settings.local.json
+
+__pycache__/
+*.pyc
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.DS_Store

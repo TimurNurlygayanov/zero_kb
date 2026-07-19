@@ -1,0 +1,15 @@
+# Business meanings for boundary triggers (copy to workspace/boundaries.yaml).
+#
+# Your services often sit downstream of systems you cannot see: you consume a
+# topic like `iam-user-registered` without owning registration. Scenarios must
+# still start from the business action ("A user registers a new account"), not
+# from the raw message. This file is where YOU define those meanings — it is
+# the highest-trust source and overrides anything the LLM assumed. Keys are
+# topic names or route names; values are one short sentence.
+#
+# Without an entry here the pipeline drafts a meaning itself from docs and the
+# payload fields the code reads — labeled "(assumed)" everywhere it is shown.
+
+iam-user-registered: >-
+  A user registered a new account (via web or mobile; the flow differs by
+  account domain, e.g. eu vs us).

@@ -1,0 +1,7 @@
+image: registry.local/notifications-service:latest
+replicas: 1
+env:
+  ORDER_EVENTS_TOPIC: order-events
+  REGISTRATION_TOPIC: iam-user-registered
+  MAIL_API: http://mail-api:9000
+  KAFKA_BROKERS: kafka:9092

@@ -1,0 +1,12 @@
+# Golden expectations for `zerokb eval` on the shopdemo fixture.
+# The eval runs the real pipeline (real models) on the fixture and scores the
+# result against these — so prompt changes are regression-tested, not
+# vibes-tested. Edit thresholds if you make the fixture bigger.
+expect:
+  phases_done: [orders-service, notifications-service]
+  flows_contain_any: ["order-events", "order"]
+  min_confirmed_claims: 8
+  min_stories: 1
+  min_test_cases: 1
+  bug_keywords_any: ["order_id", "atomic", "race", "contract", "concurrent"]
+  max_invalid_citations_ratio: 0.3

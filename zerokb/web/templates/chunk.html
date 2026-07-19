@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ d.chunk.file_path }}{% endblock %}
+{% block content %}
+<h1><code>{{ d.chunk.file_path }}</code></h1>
+<p class="muted">lines {{ d.chunk.line_start }}–{{ d.chunk.line_end }} (chunk {{ d.chunk.id }})</p>
+<pre class="code">{% for l in d.lines %}<span id="L{{ l.no }}"><span class="ln">{{ l.no }}</span>{{ l.text }}</span>
+{% endfor %}</pre>
+{% endblock %}

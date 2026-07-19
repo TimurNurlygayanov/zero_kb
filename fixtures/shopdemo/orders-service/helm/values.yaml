@@ -1,0 +1,6 @@
+image: registry.local/orders-service:latest
+replicas: 2
+env:
+  ORDER_EVENTS_TOPIC: order-events
+  BILLING_URL: http://billing-api:8080
+  KAFKA_BROKERS: kafka:9092

@@ -1,0 +1,15 @@
+# Phrases the style gate rejects (one per line, case-insensitive).
+utilize
+leverage
+facilitate
+it is worth noting
+it seems
+possibly
+delve
+robust
+seamless
+cutting-edge
+furthermore
+in conclusion
+as an ai
+comprehensive overview

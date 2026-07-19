@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}Ask{% endblock %}
+{% block content %}
+<h1>Ask the knowledge base</h1>
+<form method="post" action="{{ link('ask') }}" class="ask">
+  <input type="text" name="question" value="{{ question or '' }}"
+         placeholder="e.g. what happens when a payment fails?">
+  <button type="submit">Ask</button>
+</form>
+{% if answer %}
+<div class="card">
+  <p>{{ answer.text }}</p>
+  {{ evidence(answer.citations, link) }}
+  <p class="muted">Generated answer from verified knowledge — check the evidence links.</p>
+</div>
+{% endif %}
+{% endblock %}

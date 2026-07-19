@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block content %}
+<h1>Knowledge base</h1>
+
+<div class="grid">
+  <div class="statbox"><div class="n">{{ status.claims.get('confirmed', 0) }}</div>
+    <div class="label">confirmed facts</div></div>
+  <div class="statbox"><div class="n">{{ status.claims.get('unverified', 0) }}</div>
+    <div class="label">facts being verified</div></div>
+  <div class="statbox"><div class="n">{{ status.open_tasks }}</div>
+    <div class="label">open tasks{% if status.eta_hours %} · ~{{ status.eta_hours }}h left{% endif %}</div></div>
+  <div class="statbox"><div class="n">{{ status.tasks_per_hour }}</div>
+    <div class="label">tasks in the last hour</div></div>
+  <div class="statbox"><div class="n">{{ status.unexplored_entities }}</div>
+    <div class="label">unexplored entities</div></div>
+  {% if status.canary.total %}
+  <div class="statbox"><div class="n">{{ status.canary.caught }}/{{ status.canary.total }}</div>
+    <div class="label">canary catch-rate (verifier health)</div></div>
+  {% endif %}
+</div>
+
+<h2>Services</h2>
+<table>
+<tr><th>Service</th><th>Phase</th><th class="num">Facts</th><th class="num">Stories</th>
+<th class="num">Tests</th><th class="num">Bugs</th></tr>
+{% for s in services %}
+<tr>
+  <td><a href="{{ link('service', s.slug) }}">{{ s.name }}</a></td>
+  <td><span class="chip">{{ s.phase }}</span>
+      {% if s.status != 'active' %}<span class="chip red">decommissioned</span>{% endif %}</td>
+  <td class="num">{{ s.confirmed }}</td>
+  <td class="num">{{ s.counts.story }}</td>
+  <td class="num">{{ s.counts.test_case }}</td>
+  <td class="num">{{ s.counts.bug }}</td>
+</tr>
+{% endfor %}
+</table>
+{% endblock %}

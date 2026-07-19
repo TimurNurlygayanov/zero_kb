@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}Claims{% endblock %}
+{% block content %}
+<h1>Claims browser</h1>
+{% if not static_export %}
+<form method="get" class="ask">
+  <input type="text" name="q" value="{{ search or '' }}" placeholder="search claims...">
+  <select name="status">
+    <option value="">any status</option>
+    {% for st in ['confirmed', 'unverified', 'refuted', 'conflicting', 'rejected'] %}
+    <option value="{{ st }}" {% if status == st %}selected{% endif %}>{{ st }}</option>
+    {% endfor %}
+  </select>
+  <button type="submit">Filter</button>
+</form>
+{% endif %}
+<table>
+<tr><th>Status</th><th>Service</th><th>Claim</th></tr>
+{% for c in claims %}
+<tr>
+  <td><span class="chip {{ 'green' if c.status == 'confirmed' else ('red' if c.status in ('refuted','conflicting') else '') }}">{{ c.status }}</span></td>
+  <td class="muted">{{ c.service_name or '—' }}</td>
+  <td>{{ c.text }} {{ evidence(c.citations, link) }}</td>
+</tr>
+{% endfor %}
+</table>
+{% endblock %}

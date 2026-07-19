@@ -1,0 +1,52 @@
+# ZeroKB project configuration. Copy to project.yaml and edit.
+project_name: my-project
+
+# All outputs live here (kb.sqlite, out/). Inputs default to workspace/repos and
+# workspace/docs — override below if your inputs live elsewhere.
+workspace_dir: workspace
+# repos_dir: /path/to/repos      # one subdirectory = one service
+# docs_dir: /path/to/docs        # wiki pages, notes, LLM summaries (optional)
+
+models:
+  ollama_url: http://127.0.0.1:11434
+  extractor: { model: qwen3-coder:30b, num_ctx: 16384, temperature: 0.2 }
+  judge:     { model: qwen3.6:27b,     num_ctx: 16384, temperature: 0.1 }
+  writer:    { model: qwen3.6:27b,     num_ctx: 16384, temperature: 0.3 }
+  embedder:  { model: nomic-embed-text, num_ctx: 8192 }
+  min_role_batch_seconds: 300   # avoid model-swap thrashing
+
+verification:
+  k_low: 1          # votes to confirm descriptive claims
+  k_high: 2         # votes for claims feeding stories/flows/contracts
+  k_bug: 3          # votes for bug-funnel survivors
+  canary_rate: 0.05
+  canary_min_catch_rate: 0.8
+
+budgets:
+  max_tasks_per_phase: 2000
+  bug_report_cap: 30
+
+style:
+  language: English
+  max_words_service_page: 400
+  max_words_story: 80
+  max_words_test_case: 120
+  max_words_bug_report: 150
+
+priority:
+  domain_keywords: [payment, order, user, auth, billing, invoice, account]
+
+discovery:
+  exclude_globs:
+    - "**/migrations/**"
+    - "**/vendor/**"
+    - "**/*_pb2.py"
+  # repos under repos_dir that contain TESTS about the system (e.g. an e2e
+  # suite). Scanned for scenarios/evidence/coverage, but not treated as
+  # services: no service page, no fact-checking, hidden from the dashboard.
+  test_repos: []          # e.g. [e2e-tests]
+  test_repo_level: e2e    # level assumed when a test-repo path doesn't say
+
+server:
+  host: 127.0.0.1
+  port: 8642

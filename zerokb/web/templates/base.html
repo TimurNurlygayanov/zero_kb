@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}ZeroKB{% endblock %} — {{ project }}</title>
+{% if static_export %}<style>{{ inline_css }}</style>
+{% else %}<link rel="stylesheet" href="/static/style.css">{% endif %}
+</head>
+<body>
+<nav>
+  <span class="brand">ZeroKB</span>
+  <a href="{{ link('index') }}">Dashboard</a>
+  <a href="{{ link('stories') }}">User stories</a>
+  <a href="{{ link('tests') }}">Test cases</a>
+  <a href="{{ link('coverage') }}">Coverage</a>
+  <a href="{{ link('bugs') }}">Bugs</a>
+  <a href="{{ link('claims') }}">Claims</a>
+  {% if not static_export %}<a href="{{ link('ask') }}">Ask</a>{% endif %}
+  <span class="muted" style="margin-left:auto">{{ project }}</span>
+</nav>
+<main>
+{% block content %}{% endblock %}
+</main>
+</body>
+</html>

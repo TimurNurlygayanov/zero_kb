@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}Bugs{% endblock %}
+{% block content %}
+<h1>Bugs and conflicts</h1>
+<p class="lead">Only confirmed concerns that survived adversarial review and have a concrete trigger.</p>
+{% for b in report.bugs %}
+<div class="card" id="{{ b.ref }}">
+  <div class="head">
+    <span class="chip {{ (b.priority or '') | lower }}">{{ b.priority }}</span>
+    <span class="ref">{{ b.ref }}</span>
+    <span class="title">{{ b.title }}</span>
+    <span class="chip">{{ b.fields_parsed.get('category', '') }}</span>
+  </div>
+  <div class="meta">service: {{ b.fields_parsed.get('service_s', '—') }} · flow: {{ b.flow_group }}</div>
+  <p><strong>What is wrong:</strong> {{ b.fields_parsed.get('what_is_wrong', '') }}</p>
+  <p><strong>How to trigger it:</strong> {{ b.fields_parsed.get('how_to_trigger_it', '') }}</p>
+  <p><strong>Expected:</strong> {{ b.fields_parsed.get('expected', '—') }}<br>
+     <strong>Actual:</strong> {{ b.fields_parsed.get('actual', '—') }}</p>
+  {{ evidence(citations_by_artifact.get(b.id, []), link) }}
+</div>
+{% else %}
+<p class="muted">No confirmed bugs (yet).</p>
+{% endfor %}
+{% if report.over_cap %}
+<p class="muted">{{ report.over_cap }} more confirmed bugs over the report cap — raise budgets.bug_report_cap to see them.</p>
+{% endif %}
+
+{% if report.raw_suspicions %}
+<details>
+<summary>Raw suspicions that did not survive the funnel ({{ report.raw_suspicions | length }})</summary>
+<table>
+<tr><th>Status</th><th>Service</th><th>Suspicion</th></tr>
+{% for s in report.raw_suspicions %}
+<tr><td><span class="chip">{{ s.status }}</span></td>
+<td class="muted">{{ s.service_name or '—' }}</td><td>{{ s.text }}</td></tr>
+{% endfor %}
+</table>
+</details>
+{% endif %}
+{% endblock %}

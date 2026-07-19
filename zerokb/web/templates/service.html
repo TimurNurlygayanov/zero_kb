@@ -1,0 +1,82 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}{{ d.service.name }}{% endblock %}
+{% block content %}
+<h1>{{ d.service.name }}
+  {% if d.service.status != 'active' %}<span class="chip red">decommissioned</span>{% endif %}</h1>
+
+{% if d.card_paragraphs %}
+<div class="card">{% for p in d.card_paragraphs %}<p>{{ p }}</p>{% endfor %}</div>
+{% else %}<p class="muted">Service description not generated yet.</p>{% endif %}
+
+{% if d.entities.route %}
+<h2>API routes</h2>
+<table>
+<tr><th>Route</th><th>Handler</th></tr>
+{% for r in d.entities.route %}
+<tr><td><code>{{ r.name }}</code></td><td class="muted">{{ r.qualname }}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+
+{% if d.topics %}
+<h2>Kafka topics</h2>
+<table>
+<tr><th>Topic</th><th>Producers</th><th>Consumers</th><th>Meaning</th></tr>
+{% for t in d.topics %}
+<tr><td><code>{{ t.name }}</code></td>
+<td>{{ t.meta_parsed.get('producers', []) | join(', ') or '—' }}</td>
+<td>{{ t.meta_parsed.get('consumers', []) | join(', ') or '—' }}
+  {% if t.meta_parsed.get('external_side') %}<span class="chip">external party</span>{% endif %}</td>
+<td>{% if t.meta_parsed.get('interpretation') %}
+  {{ t.meta_parsed.interpretation }}
+  {% set src = t.meta_parsed.get('interpretation_source', 'assumed') %}
+  {% if src == 'operator' %}<span class="chip green">operator</span>
+  {% elif src == 'docs' %}<span class="chip">from docs</span>
+  {% else %}<span class="chip yellow">assumed</span>{% endif %}
+{% else %}<span class="muted">—</span>{% endif %}</td></tr>
+{% endfor %}
+</table>
+{% endif %}
+
+{% if d.entities.table %}
+<h2>Data</h2>
+<p>{% for t in d.entities.table %}<span class="chip">{{ t.name }}</span> {% endfor %}</p>
+{% endif %}
+
+{% if d.entities.job %}
+<h2>Jobs</h2>
+<table>{% for jb in d.entities.job %}<tr><td>{{ jb.name }}</td></tr>{% endfor %}</table>
+{% endif %}
+
+{% if d.externals %}
+<h2>External dependencies</h2>
+<p class="lead">Closed source — only the observed interface is known.</p>
+<p>{% for e in d.externals %}<span class="chip">{{ e.name }}</span> {% endfor %}</p>
+{% endif %}
+
+{% for kind, label in [('story', 'User stories'), ('test_case', 'Test cases'), ('bug', 'Bugs')] %}
+{% if d.artifacts[kind] %}
+<h2>{{ label }}</h2>
+<table>
+<tr><th></th><th>Ref</th><th>Title</th><th>Flow</th></tr>
+{% for a in d.artifacts[kind] %}
+<tr>
+  <td><span class="chip {{ (a.priority or '') | lower }}">{{ a.priority }}</span></td>
+  <td><a href="{{ ref_link(link, kind, a.ref) }}">{{ a.ref }}</a></td>
+  <td><a href="{{ ref_link(link, kind, a.ref) }}">{{ a.title }}</a></td>
+  <td class="muted">{{ a.flow_group }}</td>
+</tr>
+{% endfor %}
+</table>
+{% endif %}
+{% endfor %}
+
+<h2>Verified facts ({{ d.claims | length }})</h2>
+{% for c in d.claims %}
+<div class="card">
+  {{ c.text }}
+  {{ evidence(c.citations, link) }}
+</div>
+{% endfor %}
+{% endblock %}
