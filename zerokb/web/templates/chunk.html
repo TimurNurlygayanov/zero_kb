@@ -1,8 +1,11 @@
 {% extends "base.html" %}
 {% block title %}{{ d.chunk.file_path }}{% endblock %}
 {% block content %}
+<p class="crumbs"><a href="{{ link('index') }}">Dashboard</a>
+{%- if d.service %} › <a href="{{ link('service', d.service.slug) }}">{{ d.service.name }}</a>{% endif %}
+ › <span class="muted">{{ d.chunk.file_path }}</span></p>
 <h1><code>{{ d.chunk.file_path }}</code></h1>
 <p class="muted">lines {{ d.chunk.line_start }}–{{ d.chunk.line_end }} (chunk {{ d.chunk.id }})</p>
-<pre class="code">{% for l in d.lines %}<span id="L{{ l.no }}"><span class="ln">{{ l.no }}</span>{{ l.text }}</span>
+<pre class="code">{% for l in d.lines %}<span class="cl" id="L{{ l.no }}"><span class="ln">{{ l.no }}</span>{{ l.text }}</span>
 {% endfor %}</pre>
 {% endblock %}

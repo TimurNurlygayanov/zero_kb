@@ -71,6 +71,13 @@ def cmd_status(args) -> int:
 
 def cmd_serve(args) -> int:
     cfg = _setup(args)
+    if not _kb_ready(cfg):
+        print(f"no knowledge base yet at {cfg.db_path}")
+        print("run `zerokb map` first (and `zerokb run` to start filling it)")
+        return 1
+    from . import db as dbmod
+
+    dbmod.connect(cfg.db_path).close()  # apply schema additions to older DBs
     import uvicorn
 
     from .web.app import create_app
@@ -79,8 +86,26 @@ def cmd_serve(args) -> int:
     return 0
 
 
+def _kb_ready(cfg: Config) -> bool:
+    """True when kb.sqlite exists and has been mapped at least once."""
+    if not cfg.db_path.exists():
+        return False
+    from . import db as dbmod
+
+    con = dbmod.connect(cfg.db_path, create=False)
+    try:
+        return con.execute(
+            "SELECT COUNT(*) c FROM sqlite_master WHERE name='services'"
+        ).fetchone()["c"] > 0
+    finally:
+        con.close()
+
+
 def cmd_export(args) -> int:
     cfg = _setup(args)
+    if not _kb_ready(cfg):
+        print(f"no knowledge base yet at {cfg.db_path} — run `zerokb map` first")
+        return 1
     from .web.export import export_static
 
     out = export_static(cfg)
@@ -90,6 +115,9 @@ def cmd_export(args) -> int:
 
 def cmd_ask(args) -> int:
     cfg = _setup(args)
+    if not _kb_ready(cfg):
+        print(f"no knowledge base yet at {cfg.db_path} — run `zerokb map` first")
+        return 1
     from .ask import answer_question
 
     result = answer_question(cfg, args.question)

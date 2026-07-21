@@ -1,4 +1,5 @@
 # ZeroKB project configuration. Copy to project.yaml and edit.
+# Every key is optional — omit anything to keep the built-in default shown here.
 project_name: my-project
 
 # All outputs live here (kb.sqlite, out/). Inputs default to workspace/repos and
@@ -6,46 +7,100 @@ project_name: my-project
 workspace_dir: workspace
 # repos_dir: /path/to/repos      # one subdirectory = one service
 # docs_dir: /path/to/docs        # wiki pages, notes, LLM summaries (optional)
+# boundaries_file: workspace/boundaries.yaml
+#   Operator-written business meanings for inbound boundary triggers (topics
+#   you consume but do not produce). HIGHEST-trust source — always wins over
+#   LLM guesses. See boundaries.example.yaml for the format.
+# data_samples_dir: workspace/data_samples
+#   Optional DB dumps from a test env (.sql / .csv / .json) — reference for
+#   what real rows look like. Used as context only, never treated as facts.
+# questions_file: workspace/questions.yaml
+#   Questions you want answered in detail (YAML list of strings). The pipeline
+#   researches each one and posts a cited answer on the Questions page; you
+#   can also add questions from the web UI.
 
 models:
   ollama_url: http://127.0.0.1:11434
-  extractor: { model: qwen3-coder:30b, num_ctx: 16384, temperature: 0.2 }
-  judge:     { model: qwen3.6:27b,     num_ctx: 16384, temperature: 0.1 }
-  writer:    { model: qwen3.6:27b,     num_ctx: 16384, temperature: 0.3 }
+  # max_predict = output token cap per call (raised automatically on truncation)
+  extractor: { model: qwen3-coder:30b, num_ctx: 16384, temperature: 0.2, max_predict: 2048 }
+  judge:     { model: qwen3.6:27b,     num_ctx: 16384, temperature: 0.1, max_predict: 2048 }
+  writer:    { model: qwen3.6:27b,     num_ctx: 16384, temperature: 0.3, max_predict: 2048 }
   embedder:  { model: nomic-embed-text, num_ctx: 8192 }
-  min_role_batch_seconds: 300   # avoid model-swap thrashing
+  min_role_batch_seconds: 300   # keep same-model tasks together (avoid swap thrashing)
+  request_timeout: 600          # seconds per Ollama call (health checks use a short timeout)
 
 verification:
   k_low: 1          # votes to confirm descriptive claims
   k_high: 2         # votes for claims feeding stories/flows/contracts
   k_bug: 3          # votes for bug-funnel survivors
-  canary_rate: 0.05
-  canary_min_catch_rate: 0.8
+  max_rounds: 20    # hard cap on verification rounds per claim
+  canary_rate: 0.05           # share of verify tasks that are planted-false canaries
+  canary_min_catch_rate: 0.8  # below this the verifier is rubber-stamping: pause + warn
+  canary_window: 20           # rolling window of canary results for the catch rate
+  challenge_per_service: 10   # red-team pass: confirmed claims re-attacked after 'done'
 
 budgets:
   max_tasks_per_phase: 2000
-  bug_report_cap: 30
+  max_attempts_per_task: 3    # a task failing this often is marked failed (visible on dashboard)
+  bug_report_cap: 30          # only the top-N bugs render; the rest stay raw suspicions
+  max_combination_cases: 8    # branch-combination test cases per flow (truncation is logged)
+  seed_interval_seconds: 30   # how often the orchestrator re-scans for new work
 
 style:
   language: English
-  max_words_service_page: 400
-  max_words_story: 80
-  max_words_test_case: 120
+  # service description length adapts to complexity (routes/topics/jobs count)
+  max_words_service_small: 180   # small services: short summary + one example
+  max_words_service_page: 400    # medium services
+  max_words_service_large: 900   # large services: workflow-by-workflow detail
+  # roomy caps — precision beats brevity; vague filler is rejected separately
+  max_words_story: 150
+  max_words_test_case: 250
   max_words_bug_report: 150
+  max_sentence_words: 25         # sentences longer than this fail the style gate
 
+# What gets explored first. Scores are deterministic (computed before any LLM
+# call); weights are relative — raise one to bias the queue.
 priority:
   domain_keywords: [payment, order, user, auth, billing, invoice, account]
+  w_centrality: 3.0     # fan-in/fan-out of topics, routes, tables
+  w_churn: 2.0          # git commit frequency + recency
+  w_entrypoint: 2.5     # public routes and Kafka entry topics
+  w_keywords: 1.5       # domain_keywords hits in names/paths
+  w_doc_mentions: 1.0   # flows referenced in workspace/docs
+  w_test_density: -1.0  # well-tested areas can wait
 
 discovery:
+  # Map a repo directory to a different service name, or merge directories:
+  # service_overrides: { orders-api-v2: orders-service }
+  service_overrides: {}
+  # NOTE: this list REPLACES the default (it is not merged). Keep the noise
+  # excludes below when adding your own patterns.
   exclude_globs:
     - "**/migrations/**"
-    - "**/vendor/**"
+    - "**/node_modules/**"
+    - "**/.git/**"
+    - "**/venv/**"
+    - "**/.venv/**"
+    - "**/build/**"
+    - "**/dist/**"
+    - "**/__pycache__/**"
     - "**/*_pb2.py"
+    - "**/*_pb2_grpc.py"
+    - "**/vendor/**"
+    - "**/vendored/**"
   # repos under repos_dir that contain TESTS about the system (e.g. an e2e
   # suite). Scanned for scenarios/evidence/coverage, but not treated as
   # services: no service page, no fact-checking, hidden from the dashboard.
+  # Auto-detected too (mostly test files, no app code); list here to force.
   test_repos: []          # e.g. [e2e-tests]
   test_repo_level: e2e    # level assumed when a test-repo path doesn't say
+  # substring → level mapping used to classify test files by their path
+  test_dir_hints: { unit: unit, integration: integration, e2e: e2e }
+  # repos that are NOT services: CI pipelines, deployment, config, IaC.
+  # Auto-detected (CI/helm/terraform markers + almost no Python); list a repo
+  # here to force it. They get a description page linked to the services they
+  # manage, but no story/test/bug phases.
+  infra_repos: []         # e.g. [deploy-config, gitlab-pipelines]
 
 server:
   host: 127.0.0.1

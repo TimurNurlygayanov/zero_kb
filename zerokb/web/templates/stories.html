@@ -1,13 +1,23 @@
 {% extends "base.html" %}
 {% from "_evidence.html" import evidence %}
+{% from "_service_filter.html" import service_filter %}
+{% from "_flow_diagram.html" import flow_diagram %}
 {% block title %}User stories{% endblock %}
 {% block content %}
 <h1>User stories</h1>
 <p class="lead">Grouped by business flow. Groups and items ordered by priority.</p>
+{{ service_filter(service_names) }}
 {% for g in groups %}
+<section class="flow-group">
 <h2>{{ g.flow }}</h2>
+{% if diagrams is defined and diagrams.get(g.flow) %}
+<details class="flowdiag-details">
+  <summary>Flow diagram</summary>
+  {{ flow_diagram(diagrams[g.flow], link) }}
+</details>
+{% endif %}
 {% for a in g["items"] %}
-<div class="card" id="{{ a.ref }}">
+<div class="card" id="{{ a.ref }}" data-services="{{ a.service_list | join('|') }}">
   <div class="head">
     <span class="chip {{ (a.priority or '') | lower }}">{{ a.priority }}</span>
     <span class="ref">{{ a.ref }}</span>
@@ -18,13 +28,14 @@
     · tests: {% for t in tests_by_story[a.ref] %}<a href="{{ link('test_ref', t.ref) }}">{{ t.ref }}</a>{{ ", " if not loop.last }}{% endfor %}
     {% endif %}
   </div>
-  <p>{{ a.fields_parsed.get('story', '') }}</p>
+  <p>{{ linkify(a.fields_parsed.get('story', '')) if linkify is defined else a.fields_parsed.get('story', '') }}</p>
   {% if a.fields_parsed.get('main_steps') %}
-  <ol class="steps">{% for s in a.fields_parsed.main_steps %}<li>{{ s }}</li>{% endfor %}</ol>
+  <ol class="steps">{% for s in a.fields_parsed.main_steps %}<li>{{ linkify(s) if linkify is defined else s }}</li>{% endfor %}</ol>
   {% endif %}
   {{ evidence(citations_by_artifact.get(a.id, []), link) }}
 </div>
 {% endfor %}
+</section>
 {% else %}
 <p class="muted">No verified stories yet.</p>
 {% endfor %}

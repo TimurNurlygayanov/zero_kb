@@ -1,0 +1,7 @@
+# Questions you want the pipeline to answer in detail, with code citations.
+# Copy to workspace/questions.yaml (or set questions_file in project.yaml).
+# One question per list item. You can also add questions from the web UI —
+# the "Questions" page shows each answer once the pipeline has researched it.
+- How are payments retried when billing is unavailable?
+- Which services read the orders table, and how often?
+- What happens if the same order is paid twice at the same time?

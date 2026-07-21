@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}Questions{% endblock %}
+{% block content %}
+<h1>Questions</h1>
+<p class="lead">Questions you want the pipeline to answer in detail, with
+citations. Seed them here or in <code>workspace/questions.yaml</code>.</p>
+
+{% if not static_export %}
+<form method="post" action="/questions" class="question-form">
+  <textarea name="text" rows="2" required
+            placeholder="e.g. What exactly happens when a payment is retried twice?"></textarea>
+  <button type="submit">Add question</button>
+</form>
+{% endif %}
+
+{% if not questions %}
+<p class="muted">No questions yet — add the questions you want the pipeline to
+answer, and it will research them against the verified knowledge base.</p>
+{% endif %}
+
+{% for q in questions %}
+<div class="card question {{ 'dimmed' if q.status == 'dismissed' }}" id="q-{{ q.id }}">
+  <div class="head">
+    <span class="chip {{ 'green' if q.status == 'answered' else ('yellow' if q.status == 'partial' else ('red' if q.status == 'open' else '')) }}">{{ q.status }}</span>
+    <span class="title">{{ q.text }}</span>
+    <span class="chip">{{ 'from file' if q.source == 'file' else 'from web' }}</span>
+  </div>
+  {% if q.answer_blocks %}
+  <div class="answer">
+  {% for b in q.answer_blocks %}
+    {% if b.kind == 'h' %}<h3>{{ b.text }}</h3>
+    {% elif b.kind == 'ul' %}<ul>{% for it in b['items'] %}<li>{{ it }}</li>{% endfor %}</ul>
+    {% else %}<p>{{ b.text }}</p>{% endif %}
+  {% endfor %}
+  </div>
+  {% elif q.status in ('open', 'partial') %}
+  <p class="muted">Not answered yet — the pipeline picks open questions up as
+  it verifies the relevant facts.</p>
+  {% endif %}
+  {{ evidence(q.citations, link) }}
+  {% if not static_export and q.status != 'dismissed' %}
+  <form method="post" action="/questions/{{ q.id }}/dismiss" style="display:inline">
+    <button class="linklike" title="Stop trying to answer this question">dismiss</button>
+  </form>
+  {% endif %}
+</div>
+{% endfor %}
+{% endblock %}

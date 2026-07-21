@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_service_filter.html" import service_filter %}
 {% block title %}Coverage{% endblock %}
 {% block content %}
 <h1>Coverage</h1>
@@ -13,7 +14,8 @@
     <div class="label">stories fully automated</div>
     <div class="bar"><div style="width: {{ d.summary.pct_auto }}%"></div></div></div>
   <div class="statbox"><div class="n">{{ d.summary.tests_auto }}/{{ d.summary.tests }}</div>
-    <div class="label">test cases automated</div></div>
+    <div class="label">test cases automated
+      ({{ d.summary.tests_unit }} unit · {{ d.summary.tests_int }} integration/e2e)</div></div>
   {% if d.summary.branch_total %}
   <div class="statbox"><div class="n">{{ d.summary.pct_branch }}%</div>
     <div class="label">branch combinations covered
@@ -22,8 +24,33 @@
   {% endif %}
 </div>
 
+<h2>By service</h2>
+<div class="tablewrap">
+<table>
+<tr><th>Service</th><th class="num">Stories</th><th class="num">With tests</th>
+<th class="num">Fully automated</th><th class="num">Unit</th>
+<th class="num">Integration / e2e</th><th class="num">Tests (automated)</th>
+<th class="num">Branches covered</th></tr>
+{% for s in d.by_service %}
+<tr>
+  <td><a href="{{ link('service', s.slug) }}">{{ s.name }}</a></td>
+  <td class="num">{{ s.stories }}</td>
+  <td class="num">{{ s.with_tests }} ({{ s.pct_with_tests }}%)</td>
+  <td class="num">{{ s.fully_auto }} ({{ s.pct_auto }}%)</td>
+  <td class="num">{{ s.tests_unit }}</td>
+  <td class="num">{{ s.tests_int }}</td>
+  <td class="num">{{ s.tests_auto }}/{{ s.tests }}</td>
+  <td class="num">{% if s.branch_total %}{{ s.branch_covered }}/{{ s.branch_total }}
+    ({{ s.pct_branch }}%){% else %}—{% endif %}</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+<p class="muted">A story or branch that spans several services counts for each of them.</p>
+
 <h2>Heat map</h2>
 <p class="lead">One cell per user story — click a cell to read it.</p>
+{{ service_filter(d.service_names) }}
 <div class="legend">
   <span class="cell green">&nbsp;</span> all tests automated
   <span class="cell yellow">&nbsp;</span> partly automated
@@ -31,7 +58,7 @@
   <span class="cell none">&nbsp;</span> no tests yet
 </div>
 {% for row in d.matrix %}
-<div class="heatrow">
+<div class="heatrow" data-services="{{ row.services | join('|') }}">
   <span class="flowname">{{ row.flow.name }}</span>
   <span class="heatcells">
     {% for sr in row.stories %}
@@ -54,7 +81,7 @@
 <table>
 <tr><th>Flow</th><th>Story</th><th>Problem</th></tr>
 {% for u in d.uncovered_stories %}
-<tr>
+<tr data-services="{{ u.story.service_list | join('|') }}">
   <td>{{ u.flow }}</td>
   <td><a href="{{ link('story_ref', u.story.ref) }}">{{ u.story.ref }}</a> — {{ u.story.title }}</td>
   <td><span class="chip {{ u.state }}">{{ 'no tests' if u.state == 'none' else 'not automated' }}</span></td>
@@ -68,7 +95,7 @@
 <table>
 <tr><th>Flow</th><th>Combination</th></tr>
 {% for u in d.uncovered_combos %}
-<tr><td>{{ u.flow }}</td><td>{{ u.combination }}</td></tr>
+<tr data-services="{{ u.services | join('|') }}"><td>{{ u.flow }}</td><td>{{ u.combination }}</td></tr>
 {% endfor %}
 </table>
 {% endif %}

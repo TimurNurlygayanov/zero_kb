@@ -22,16 +22,21 @@ class LLMError(RuntimeError):
     pass
 
 
+PING_TIMEOUT = 5.0
+
+
 class OllamaClient:
-    def __init__(self, cfg: ModelsConfig):
+    def __init__(self, cfg: ModelsConfig, transport: httpx.BaseTransport | None = None):
         self.cfg = cfg
-        self._http = httpx.Client(base_url=cfg.ollama_url, timeout=cfg.request_timeout)
+        self._http = httpx.Client(
+            base_url=cfg.ollama_url, timeout=cfg.request_timeout, transport=transport
+        )
 
     # -- health ---------------------------------------------------------------
 
     def ping(self) -> bool:
         try:
-            return self._http.get("/api/version").status_code == 200
+            return self._http.get("/api/version", timeout=PING_TIMEOUT).status_code == 200
         except httpx.HTTPError:
             return False
 
@@ -72,18 +77,27 @@ class OllamaClient:
         if schema is not None:
             body["format"] = schema
         last: Exception | None = None
+        truncations = 0
         for attempt in range(retries):
             try:
                 resp = self._http.post("/api/chat", json=body)
                 resp.raise_for_status()
                 data = resp.json()
                 content = data.get("message", {}).get("content", "")
-                if data.get("done_reason") == "length" and schema is not None:
-                    raise LLMError("structured output truncated (num_predict)")
-                return content
-            except (httpx.HTTPError, LLMError, KeyError) as e:
+                truncated = data.get("done_reason") == "length"
+            except (httpx.HTTPError, ValueError, KeyError) as e:
                 last = e
                 time.sleep(min(2**attempt, 15))
+                continue
+            if not truncated:
+                return content
+            # truncated output is silently wrong (partial reasoning gets extracted
+            # into confident claims) — retry with more room, never return it
+            truncations += 1
+            if schema is None and truncations > 1:
+                raise LLMError("analysis truncated at num_predict even after doubling")
+            body["options"]["num_predict"] = body["options"]["num_predict"] * 2
+            last = LLMError("output truncated (num_predict)")
         raise LLMError(f"chat failed after {retries} attempts: {last}")
 
     def extract(

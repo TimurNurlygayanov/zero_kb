@@ -1,13 +1,16 @@
 {% extends "base.html" %}
 {% from "_evidence.html" import evidence %}
+{% from "_service_filter.html" import service_filter %}
 {% block title %}Test cases{% endblock %}
 {% block content %}
 <h1>Test cases</h1>
 <p class="lead">Grouped by business flow, ordered by priority.</p>
+{{ service_filter(service_names) }}
 {% for g in groups %}
+<section class="flow-group">
 <h2>{{ g.flow }}</h2>
 {% for a in g["items"] %}
-<div class="card" id="{{ a.ref }}">
+<div class="card" id="{{ a.ref }}" data-services="{{ a.service_list | join('|') }}">
   <div class="head">
     <span class="chip {{ (a.priority or '') | lower }}">{{ a.priority }}</span>
     <span class="ref">{{ a.ref }}</span>
@@ -23,11 +26,12 @@
       · combination: {{ a.fields_parsed.combination }}{% endif %}
   </div>
   <p class="muted">Preconditions: {{ a.fields_parsed.get('preconditions', '—') }}</p>
-  <ol class="steps">{% for s in a.fields_parsed.get('steps', []) %}<li>{{ s }}</li>{% endfor %}</ol>
+  <ol class="steps">{% for s in a.fields_parsed.get('steps', []) %}<li>{{ linkify(s) if linkify is defined else s }}</li>{% endfor %}</ol>
   <p><strong>Expected:</strong> {{ a.fields_parsed.get('expected_result', '') }}</p>
   {{ evidence(citations_by_artifact.get(a.id, []), link) }}
 </div>
 {% endfor %}
+</section>
 {% else %}
 <p class="muted">No verified test cases yet.</p>
 {% endfor %}

@@ -4,31 +4,50 @@
 <h1>Knowledge base</h1>
 
 <div class="grid">
-  <div class="statbox"><div class="n">{{ status.claims.get('confirmed', 0) }}</div>
+  <div class="statbox"><div class="n" data-stat="confirmed">{{ status.claims.get('confirmed', 0) }}</div>
     <div class="label">confirmed facts</div></div>
-  <div class="statbox"><div class="n">{{ status.claims.get('unverified', 0) }}</div>
+  <div class="statbox"><div class="n" data-stat="unverified">{{ status.claims.get('unverified', 0) }}</div>
     <div class="label">facts being verified</div></div>
-  <div class="statbox"><div class="n">{{ status.open_tasks }}</div>
-    <div class="label">open tasks{% if status.eta_hours %} · ~{{ status.eta_hours }}h left{% endif %}</div></div>
-  <div class="statbox"><div class="n">{{ status.tasks_per_hour }}</div>
-    <div class="label">tasks in the last hour</div></div>
-  <div class="statbox"><div class="n">{{ status.unexplored_entities }}</div>
+  <div class="statbox"><div class="n" data-stat="open_tasks">{{ status.open_tasks }}</div>
+    <div class="label">open tasks<span data-stat="eta">{% if status.eta_hours %} · ~{{ status.eta_hours }}h left{% endif %}</span></div></div>
+  <div class="statbox"><div class="n" data-stat="tasks_per_hour">{{ status.tasks_per_hour }}</div>
+    <div class="label">tasks in the last hour
+      <span data-stat="by_role">(extractor {{ status.tasks_per_hour_by_role.extractor }}
+        · judge {{ status.tasks_per_hour_by_role.judge }}
+        · writer {{ status.tasks_per_hour_by_role.writer }})</span></div></div>
+  <div class="statbox"><div class="n" data-stat="unexplored">{{ status.unexplored_entities }}</div>
     <div class="label">unexplored entities</div></div>
+  <div class="statbox"><div class="n" data-stat="stale">{{ status.stale_claims }}</div>
+    <div class="label">stale facts (code changed)</div></div>
+  <div class="statbox"><div class="n" data-stat="cit_reject">{{ status.citations.rejection_pct }}%</div>
+    <div class="label">citations rejected
+      (<span data-stat="cit_detail">{{ status.citations.rejected }}/{{ status.citations.total }}</span>)</div></div>
   {% if status.canary.total %}
-  <div class="statbox"><div class="n">{{ status.canary.caught }}/{{ status.canary.total }}</div>
+  <div class="statbox"><div class="n" data-stat="canary">{{ status.canary.caught }}/{{ status.canary.total }}</div>
     <div class="label">canary catch-rate (verifier health)</div></div>
   {% endif %}
 </div>
 
+{% if status.recent_refutations or not static_export %}
+<div data-stat-block="refutations" {% if not status.recent_refutations %}hidden{% endif %}>
+<h2>Recent refutations</h2>
+<ul class="refutations" data-stat="refutations">
+{% for r in status.recent_refutations %}
+  <li class="muted">{% if r.service %}<span class="chip">{{ r.service }}</span> {% endif %}{{ r.text }}</li>
+{% endfor %}
+</ul>
+</div>
+{% endif %}
+
 <h2>Services</h2>
+<div class="tablewrap">
 <table>
 <tr><th>Service</th><th>Phase</th><th class="num">Facts</th><th class="num">Stories</th>
 <th class="num">Tests</th><th class="num">Bugs</th></tr>
 {% for s in services %}
 <tr>
   <td><a href="{{ link('service', s.slug) }}">{{ s.name }}</a></td>
-  <td><span class="chip">{{ s.phase }}</span>
-      {% if s.status != 'active' %}<span class="chip red">decommissioned</span>{% endif %}</td>
+  <td><span class="chip">{{ s.phase }}</span></td>
   <td class="num">{{ s.confirmed }}</td>
   <td class="num">{{ s.counts.story }}</td>
   <td class="num">{{ s.counts.test_case }}</td>
@@ -36,4 +55,66 @@
 </tr>
 {% endfor %}
 </table>
+</div>
+
+{% if archived %}
+<details class="archive">
+<summary>Archive — decommissioned services ({{ archived | length }})</summary>
+<div class="tablewrap">
+<table>
+<tr><th>Service</th><th>Status</th><th class="num">Facts</th><th class="num">Stories</th>
+<th class="num">Tests</th><th class="num">Bugs</th></tr>
+{% for s in archived %}
+<tr>
+  <td><a href="{{ link('service', s.slug) }}">{{ s.name }}</a></td>
+  <td><span class="chip red">{{ s.status }}</span></td>
+  <td class="num">{{ s.confirmed }}</td>
+  <td class="num">{{ s.counts.story }}</td>
+  <td class="num">{{ s.counts.test_case }}</td>
+  <td class="num">{{ s.counts.bug }}</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+</details>
+{% endif %}
+
+{% if not static_export and feedback %}
+<h2>Review feedback</h2>
+<p class="lead">Collected via select-text + double-Shift anywhere in the KB.</p>
+{% for f in feedback %}
+<div class="card">
+  <span class="chip {{ 'green' if f.status == 'applied' else 'yellow' }}">{{ f.status }}</span>
+  {{ f.instruction }}
+  {% if f.service_name %}<span class="chip">{{ f.service_name }}</span>{% endif %}
+  {% if f.page_url %}<a class="muted" href="{{ f.page_url }}">page</a>{% endif %}
+  {% if f.selected_text %}<div class="muted">about: “{{ f.selected_text[:200] }}”</div>{% endif %}
+  <form method="post" action="/feedback/{{ f.id }}/dismiss" style="display:inline">
+    <input type="hidden" name="back" value="/">
+    <button class="linklike">dismiss</button>
+  </form>
+</div>
+{% endfor %}
+{% endif %}
+
+{% if infra %}
+<h2>Infrastructure &amp; tooling repos</h2>
+<p class="lead">Not services — CI pipelines, deployment, and configuration.</p>
+<div class="tablewrap">
+<table>
+<tr><th>Repo</th><th>Tooling</th><th>Manages</th></tr>
+{% for r in infra %}
+<tr>
+  <td><a href="{{ link('service', r.slug) }}">{{ r.name }}</a></td>
+  <td>{% for m in r.markers %}<span class="chip">{{ m }}</span> {% endfor %}</td>
+  <td>{% for s in r.manages %}<a href="{{ link('service', s.slug) }}">{{ s.name }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
+{% if not static_export %}
+<script src="/static/dashboard.js?v={{ asset_v }}"></script>
+{% endif %}
 {% endblock %}

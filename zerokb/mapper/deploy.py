@@ -22,6 +22,11 @@ class DeployInfo:
 
 _ENV_RE = re.compile(r"^ENV\s+(\w+)[= ]\s*(.+)$", re.MULTILINE)
 _TMPL_RE = re.compile(r"\{\{[^}]*\}\}")
+# yaml blocks whose leaves are actual env vars / config keys — only these may
+# be flattened to bare keys (a random `url:` leaf must not satisfy getenv("url"))
+_ENVISH_BLOCKS = {"env", "envvars", "environment", "extraenv", "extraenvvars",
+                  "configmap", "data"}
+_IDX_RE = re.compile(r"\[\d+\]$")
 
 
 def _flat(d, prefix="") -> dict[str, str]:
@@ -81,12 +86,15 @@ def parse_deploy(service_dir: Path) -> DeployInfo:
             data = _safe_yaml_all(text)
             for doc in data:
                 flat = _flat(doc)
-                # values like kafka.topic.orders: "orders-v1" become resolvable by leaf key
+                # full dotted keys stay resolvable; bare leaf keys only for
+                # leaves under recognized env-ish blocks (env, envVars, data, ...)
                 for k, v in flat.items():
-                    leaf = k.rsplit(".", 1)[-1]
                     info.env.setdefault(k, v)
-                    info.env.setdefault(leaf.upper(), v)
-                    info.env.setdefault(leaf, v)
+                    parents = [_IDX_RE.sub("", p).lower() for p in k.split(".")[:-1]]
+                    if any(p in _ENVISH_BLOCKS for p in parents):
+                        leaf = k.rsplit(".", 1)[-1]
+                        info.env.setdefault(leaf.upper(), v)
+                        info.env.setdefault(leaf, v)
         for doc in _safe_yaml_all(text):
             kind = str(doc.get("kind", "")).lower()
             if kind == "cronjob":

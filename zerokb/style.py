@@ -14,6 +14,19 @@ DEFAULT_BANNED = [
     "in conclusion", "as an ai", "comprehensive overview",
 ]
 
+# Precision gate for story text and test-case expected results: these phrases
+# mean the writer named no exact field, value, or outcome. Deliberately a code
+# default (NOT the operator-editable banned_phrases.txt, which is for cards)
+# so tests stay deterministic.
+VAGUE_PHRASES = [
+    "observe the expected result",
+    "verify the outcome",
+    "works as expected",
+    "the expected result occurs",
+    "check the result",
+    "should work correctly",
+]
+
 
 @dataclass
 class StyleReport:
@@ -33,6 +46,15 @@ def load_banned_phrases(prompts_dir: Path | None) -> list[str]:
     return DEFAULT_BANNED
 
 
+def find_vague(text: str) -> list[str]:
+    """Vague phrases found in the text (word-boundary, case-insensitive)."""
+    low = " ".join(text.lower().split())
+    return [
+        p for p in VAGUE_PHRASES
+        if re.search(r"(?<![a-z0-9])" + re.escape(p) + r"(?![a-z0-9])", low)
+    ]
+
+
 def check_text(text: str, max_words: int, cfg: StyleConfig, banned: list[str]) -> StyleReport:
     problems: list[str] = []
     words = len(text.split())
@@ -40,19 +62,11 @@ def check_text(text: str, max_words: int, cfg: StyleConfig, banned: list[str]) -
         problems.append(f"too long: {words} words (max {max_words})")
     low = text.lower()
     for phrase in banned:
-        if phrase in low:
+        # word-boundary match: "possibly" must not fire inside "impossibly"
+        if re.search(r"(?<![a-z0-9])" + re.escape(phrase) + r"(?![a-z0-9])", low):
             problems.append(f"banned phrase: '{phrase}'")
     for sentence in re.split(r"[.!?]\s", text):
         n = len(sentence.split())
         if n > cfg.max_sentence_words:
             problems.append(f"sentence too long ({n} words): '{sentence[:60]}...'")
     return StyleReport(ok=not problems, problems=problems)
-
-
-def word_cap_for(kind: str, cfg: StyleConfig) -> int:
-    return {
-        "service_card": cfg.max_words_service_page,
-        "story": cfg.max_words_story,
-        "test_case": cfg.max_words_test_case,
-        "bug": cfg.max_words_bug_report,
-    }.get(kind, cfg.max_words_service_page)

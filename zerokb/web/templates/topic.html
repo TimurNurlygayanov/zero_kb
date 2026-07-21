@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% from "_flow_diagram.html" import flow_diagram %}
+{% block title %}{{ d.topic.name }}{% endblock %}
+{% block content %}
+<p class="crumbs"><a href="{{ link('index') }}">Dashboard</a> › <span class="muted">Kafka topic</span></p>
+<h1><code>{{ d.topic.name }}</code>
+  <span class="chip topic">topic</span>
+  {% if d.external_side %}<span class="chip">external party on one side</span>{% endif %}</h1>
+
+{% if d.interpretation %}
+<p class="lead">{{ d.interpretation }}
+  {% if d.interpretation_source == 'operator' %}<span class="chip green">operator</span>
+  {% elif d.interpretation_source == 'docs' %}<span class="chip">from docs</span>
+  {% else %}<span class="chip yellow">assumed</span>{% endif %}</p>
+{% endif %}
+
+<div class="grid two">
+<div class="card">
+  <h3>Producers</h3>
+  {% if d.producers %}
+  <ul class="plain">
+  {% for p in d.producers %}
+    <li>{% if p.slug %}<a href="{{ link('service', p.slug) }}">{{ p.name }}</a>
+      {% else %}{{ p.name }}{% endif %}
+      {% if p.kind == 'job' %}<span class="chip job">job</span>
+        {% if p.service %}<span class="muted">in {{ p.service }}</span>{% endif %}{% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% else %}<p class="muted">No known producers — possibly published by an external party.</p>{% endif %}
+</div>
+<div class="card">
+  <h3>Consumers</h3>
+  {% if d.consumers %}
+  <ul class="plain">
+  {% for p in d.consumers %}
+    <li>{% if p.slug %}<a href="{{ link('service', p.slug) }}">{{ p.name }}</a>
+      {% else %}{{ p.name }}{% endif %}
+      {% if p.kind == 'job' %}<span class="chip job">job</span>
+        {% if p.service %}<span class="muted">in {{ p.service }}</span>{% endif %}{% endif %}</li>
+  {% endfor %}
+  </ul>
+  {% else %}<p class="muted">No known consumers — possibly read by an external party.</p>{% endif %}
+</div>
+</div>
+
+{% if d.publish_triggers %}
+<h2>What publishes here</h2>
+<p class="lead">Scenarios and entry points that push messages into this topic.</p>
+<p>{% for tr in d.publish_triggers %}<span class="chip"><code>{{ tr }}</code></span> {% endfor %}</p>
+{% endif %}
+
+{% if d.samples %}
+<h2>Sample messages</h2>
+{% for s in d.samples %}
+<figure class="sample">
+<pre class="code json">{{ s.json }}</pre>
+<figcaption class="muted">from {{ s.producer or 'unknown producer' }}{% if s.file %}
+  (<code>{{ s.file }}{% if s.line %}:{{ s.line }}{% endif %}</code>){% endif %}</figcaption>
+</figure>
+{% endfor %}
+{% endif %}
+
+{% if d.flows %}
+<h2>Scenarios</h2>
+<p class="lead">Business flows that move messages through this topic, and the
+user stories behind them.</p>
+{% for f in d.flows %}
+<section class="card flowcard">
+  <h3>{{ f.name }}</h3>
+  {% if f.summary %}<p>{{ f.summary }}</p>{% endif %}
+  {% if f.stories %}
+  <ul class="plain">
+  {% for a in f.stories %}
+    <li><span class="chip {{ (a.priority or '') | lower }}">{{ a.priority }}</span>
+      <a href="{{ ref_link(link, 'story', a.ref) }}">{{ a.ref }} — {{ a.title }}</a></li>
+  {% endfor %}
+  </ul>
+  {% endif %}
+  {% if f.diagram %}
+  <details open>
+    <summary>Flow diagram</summary>
+    {{ flow_diagram(f.diagram, link) }}
+  </details>
+  {% elif f.diagram_same_as %}
+  <p class="muted">Diagram: same shape as “{{ f.diagram_same_as }}” above.</p>
+  {% endif %}
+</section>
+{% endfor %}
+{% elif not d.claims %}
+<h2>Scenarios</h2>
+<p class="muted">No verified scenarios touch this topic yet — the pipeline may
+still be exploring it.</p>
+{% endif %}
+
+{% if d.claims %}
+<h2>Verified facts about this topic</h2>
+{% for c in d.claims %}
+<div class="card">
+  {% if c.service_name %}<span class="chip">{{ c.service_name }}</span>{% endif %}
+  {{ c.text }}
+  {{ evidence(c.citations, link) }}
+</div>
+{% endfor %}
+{% endif %}
+{% endblock %}

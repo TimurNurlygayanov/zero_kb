@@ -1,0 +1,4 @@
+apiVersion: v2
+name: orders-service
+description: Deployment chart for orders-service
+version: 0.3.1

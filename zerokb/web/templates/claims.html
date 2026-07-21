@@ -15,14 +15,52 @@
   <button type="submit">Filter</button>
 </form>
 {% endif %}
-<table>
-<tr><th>Status</th><th>Service</th><th>Claim</th></tr>
+<div class="filterbar">
+  <input type="text" id="claim-filter" placeholder="filter shown claims..."
+         style="flex:1; min-width:12rem; padding:.35rem .5rem; border:1px solid var(--line); border-radius:6px; font:inherit;">
+  <span class="muted" id="claim-count">{{ claims | length }} of {{ total }} shown</span>
+</div>
+<div class="tablewrap">
+<table id="claims-table">
+<tr><th>Status</th><th>Service</th><th>Claim</th><th>Provenance</th></tr>
 {% for c in claims %}
 <tr>
   <td><span class="chip {{ 'green' if c.status == 'confirmed' else ('red' if c.status in ('refuted','conflicting') else '') }}">{{ c.status }}</span></td>
   <td class="muted">{{ c.service_name or '—' }}</td>
   <td>{{ c.text }} {{ evidence(c.citations, link) }}</td>
+  <td class="muted prov">
+    {% if c.prov.task %}<span class="chip">{{ c.prov.task }}</span>{% endif %}
+    {% if c.prov.model %}<span class="chip">{{ c.prov.model }}</span>{% endif %}
+    <span class="chip">round {{ c.prov.round }}</span>
+    <span class="chip" title="confidence">conf {{ '%.2f' | format(c.confidence) }}</span>
+    {% if c.votes %}<span class="chip green" title="confirm votes">+{{ c.votes.get('confirm', 0) }}</span>
+    <span class="chip red" title="refute votes">−{{ c.votes.get('refute', 0) }}</span>{% endif %}
+  </td>
 </tr>
 {% endfor %}
 </table>
+</div>
+{% if total > claims | length %}
+<p class="muted">Showing the latest {{ claims | length }} of {{ total }} claims —
+{% if static_export %}the static export truncates; run the live server for the full list.{% else %}narrow the search to see the rest.{% endif %}</p>
+{% endif %}
+<script>
+(function () {
+  var box = document.getElementById('claim-filter');
+  var count = document.getElementById('claim-count');
+  var rows = Array.prototype.slice.call(
+    document.querySelectorAll('#claims-table tr')).slice(1);
+  var totalShown = rows.length;
+  box.addEventListener('input', function () {
+    var q = box.value.toLowerCase();
+    var shown = 0;
+    rows.forEach(function (tr) {
+      var hit = !q || tr.textContent.toLowerCase().indexOf(q) !== -1;
+      tr.style.display = hit ? '' : 'none';
+      if (hit) shown++;
+    });
+    count.textContent = shown + ' of ' + {{ total }} + ' shown';
+  });
+})();
+</script>
 {% endblock %}

@@ -58,13 +58,48 @@ def run_eval(cfg: Config, budget_hours: float = 2.0) -> int:
         ).fetchone()["c"]
         checks.append((f"verified {kind}s >= {golden[key]}", n >= golden[key], f"got {n}"))
 
-    bugs_text = " ".join(
-        (r["title"] or "") + (r["fields"] or "")
+    claims_text = [
+        (r["text"] or "").lower()
+        for r in con.execute(
+            "SELECT text FROM claims WHERE status='confirmed' AND is_canary=0")
+    ]
+    for want in golden.get("claims_contain_all", []):
+        w = want.lower()
+        checks.append((f"confirmed claim mentions '{want}'",
+                       any(w in t for t in claims_text), f"{len(claims_text)} claims scanned"))
+
+    bug_rows = [
+        ((r["title"] or "") + " " + (r["fields"] or "")).lower()
         for r in con.execute("SELECT title, fields FROM artifacts WHERE kind='bug'")
-    ).lower()
-    checks.append(("planted bug found",
-                   any(k.lower() in bugs_text for k in golden.get("bug_keywords_any", [])),
-                   "bug text: " + (bugs_text[:120] or "(none)")))
+    ]
+    for spec in golden.get("bugs_expected", []):
+        hit = any(
+            all(k.lower() in b for k in spec.get("all", []))
+            and (not spec.get("any") or any(k.lower() in b for k in spec["any"]))
+            for b in bug_rows
+        )
+        checks.append((f"planted bug found: {spec['name']}", hit, f"{len(bug_rows)} bugs"))
+    if "max_bugs" in golden:
+        checks.append((f"bug count <= {golden['max_bugs']} (funnel precision)",
+                       len(bug_rows) <= golden["max_bugs"], f"got {len(bug_rows)}"))
+
+    for kind, key in (("story", "max_stories"), ("test_case", "max_test_cases")):
+        if key in golden:
+            n = con.execute(
+                "SELECT COUNT(*) c FROM artifacts WHERE kind=? AND status='verified'", (kind,)
+            ).fetchone()["c"]
+            checks.append((f"verified {kind}s <= {golden[key]} (dedup precision)",
+                           n <= golden[key], f"got {n}"))
+
+    rendered = claims_text + [
+        ((r["title"] or "") + " " + (r["fields"] or "")).lower()
+        for r in con.execute("SELECT title, fields FROM artifacts WHERE status='verified'")
+    ]
+    for phrase in golden.get("forbidden_phrases", []):
+        p = phrase.lower()
+        offenders = [t[:80] for t in rendered if p in t]
+        checks.append((f"forbidden phrase absent: '{phrase}'", not offenders,
+                       offenders[0] if offenders else "clean"))
 
     total_cit = con.execute("SELECT COUNT(*) c FROM citations").fetchone()["c"]
     rejected = con.execute(
@@ -72,6 +107,18 @@ def run_eval(cfg: Config, budget_hours: float = 2.0) -> int:
     ratio = rejected / max(1, total_cit + rejected)
     checks.append((f"citation rejection ratio <= {golden['max_invalid_citations_ratio']}",
                    ratio <= golden["max_invalid_citations_ratio"], f"got {ratio:.2f}"))
+
+    if "min_canary_catch_rate" in golden:
+        canaries = con.execute(
+            "SELECT COUNT(*) c FROM claims WHERE is_canary=1 AND status!='unverified'"
+        ).fetchone()["c"]
+        caught = con.execute(
+            "SELECT COUNT(*) c FROM claims WHERE is_canary=1 AND status='refuted'"
+        ).fetchone()["c"]
+        rate = caught / canaries if canaries else 1.0
+        checks.append((f"canary catch rate >= {golden['min_canary_catch_rate']}",
+                       rate >= golden["min_canary_catch_rate"],
+                       f"caught {caught}/{canaries}"))
     con.close()
 
     print("\n=== eval results ===")

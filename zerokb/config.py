@@ -35,20 +35,32 @@ class VerificationConfig(BaseModel):
     canary_rate: float = 0.05          # fraction of verify tasks that are canaries
     canary_min_catch_rate: float = 0.8 # below this, verification pauses
     canary_window: int = 20            # rolling window of canary results
+    # red-team pass: confirmed high-stakes claims challenged per 'done' service
+    challenge_per_service: int = 10
 
 
 class BudgetConfig(BaseModel):
     max_tasks_per_phase: int = 2000
     max_attempts_per_task: int = 3
     bug_report_cap: int = 30
+    # branch-combination test cases per story (extras are logged as dropped)
+    max_combination_cases: int = 8
+    # full seed() scans run at most this often unless work state changed
+    seed_interval_seconds: int = 30
 
 
 class StyleConfig(BaseModel):
     language: str = "English"
-    max_words_service_page: int = 400
-    max_words_story: int = 80
-    max_words_test_case: int = 120
+    max_words_service_page: int = 400        # medium services
+    max_words_service_small: int = 180       # few routes/topics — short summary
+    max_words_service_large: int = 900       # complex services — workflow detail
+    # roomy caps: precision beats brevity — concrete field names, values and
+    # outcomes are required; vague filler is caught by the style gate instead
+    max_words_story: int = 150
+    max_words_test_case: int = 250
     max_words_bug_report: int = 150
+    # operator-seeded questions get room for a detailed, cited answer
+    max_words_question_answer: int = 300
     max_sentence_words: int = 25
 
 
@@ -76,6 +88,11 @@ class DiscoveryConfig(BaseModel):
     test_repos: list[str] = Field(default_factory=list)
     # test level assumed for test-repo files when the path doesn't say otherwise
     test_repo_level: str = "e2e"
+    # repos that are NOT services: CI pipelines, deployment, config, IaC.
+    # They get a description page linked to the services they manage, but no
+    # story/test/bug phases. Auto-detected too (infra markers + almost no
+    # Python); list a repo here to force it.
+    infra_repos: list[str] = Field(default_factory=list)
     exclude_globs: list[str] = Field(
         default_factory=lambda: [
             "**/migrations/**", "**/node_modules/**", "**/.git/**",
@@ -102,6 +119,8 @@ class Config(BaseModel):
     repos_dir: Path | None = None   # default: workspace/repos
     docs_dir: Path | None = None    # default: workspace/docs
     boundaries_file: Path | None = None  # default: workspace/boundaries.yaml
+    data_samples_dir: Path | None = None  # default: workspace/data_samples
+    questions_file: Path | None = None    # default: workspace/questions.yaml
     models: ModelsConfig = ModelsConfig()
     verification: VerificationConfig = VerificationConfig()
     budgets: BudgetConfig = BudgetConfig()
@@ -131,6 +150,18 @@ class Config(BaseModel):
         """Operator-editable business meanings for boundary triggers
         (inbound topics / public routes). Highest-trust source."""
         return self.boundaries_file or self.workspace_dir / "boundaries.yaml"
+
+    @property
+    def data_samples(self) -> Path:
+        """Optional reference data dumps from a test env (.sql/.csv/.json) —
+        show the model what real rows look like. Never treated as facts."""
+        return self.data_samples_dir or self.workspace_dir / "data_samples"
+
+    @property
+    def questions_path(self) -> Path:
+        """Operator-seeded questions (one per line / yaml list) the pipeline
+        must answer in detail with citations."""
+        return self.questions_file or self.workspace_dir / "questions.yaml"
 
 
 def load_config(path: str | Path = "project.yaml") -> Config:

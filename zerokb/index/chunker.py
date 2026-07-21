@@ -1,13 +1,15 @@
 """Chunking with stable IDs.
 
 Code chunks follow function/class boundaries when known, otherwise fixed
-windows. Chunk id = sha1(service:path:line_start)[:12] — stable across runs
-so citations survive re-mapping of unchanged files.
+windows. Chunk id = sha1(service:path:occurrence:normalized_text)[:12] —
+content-addressed, so chunks that merely shift lines (e.g. an import added
+at the top of the file) keep their IDs and citations survive re-mapping.
 """
 
 from __future__ import annotations
 
 import hashlib
+from collections import Counter
 from dataclasses import dataclass
 
 MAX_CHUNK_LINES = 80
@@ -22,8 +24,12 @@ class Chunk:
     text: str
 
 
-def chunk_id(service: str, rel_path: str, line_start: int) -> str:
-    key = f"{service}:{rel_path}:{line_start}".encode()
+def _norm(text: str) -> str:
+    return "\n".join(l.rstrip() for l in text.splitlines()).strip()
+
+
+def chunk_id(service: str, rel_path: str, text: str, occurrence: int = 0) -> str:
+    key = f"{service}:{rel_path}:{occurrence}:{_norm(text)}".encode()
     return hashlib.sha1(key).hexdigest()[:12]
 
 
@@ -35,6 +41,7 @@ def chunk_by_boundaries(
     n = len(lines)
     chunks: list[Chunk] = []
     covered = 0  # last line already chunked (0-based count)
+    seen: Counter = Counter()  # identical texts get an occurrence counter
 
     def add(start: int, end: int):
         start, end = max(1, start), min(n, end)
@@ -46,7 +53,10 @@ def chunk_by_boundaries(
             e = min(s + MAX_CHUNK_LINES - 1, end)
             text = "\n".join(lines[s - 1 : e])
             if text.strip():
-                chunks.append(Chunk(chunk_id(service, rel_path, s), s, e, text))
+                norm = _norm(text)
+                occ = seen[norm]
+                seen[norm] += 1
+                chunks.append(Chunk(chunk_id(service, rel_path, text, occ), s, e, text))
             if e >= end:
                 break
             s = e + 1 - OVERLAP

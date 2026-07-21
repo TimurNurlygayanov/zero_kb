@@ -1,0 +1,51 @@
+{% macro flow_diagram(d, link) -%}
+{% if d %}
+<div class="flowdiag-wrap">
+<svg class="flowdiag" viewBox="0 0 {{ d.width }} {{ d.height }}" role="img"
+     aria-label="Sequence diagram" preserveAspectRatio="xMidYMid meet"
+     style="max-width: {{ d.width }}px">
+  <defs>
+    <marker id="farr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6.5"
+            markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 0 L 8 4 L 0 8 z" class="farrow"/>
+    </marker>
+  </defs>
+  {# lifelines behind everything, anchored to the lane header boxes #}
+  {% for l in d.lanes %}
+  <line class="flifeline" x1="{{ l.x }}" y1="48" x2="{{ l.x }}" y2="{{ d.height - 10 }}"/>
+  {% endfor %}
+  {# lane headers: kind-colored chip, clickable when a page exists #}
+  {% for l in d.lanes %}
+  {% if l.link_arg %}<a href="{{ link(l.link_kind, l.link_arg) }}">{% endif %}
+    <rect class="fhead {{ l.kind }}" x="{{ l.x - 66 }}" y="8" width="132" height="40" rx="8">
+      <title>{{ l.name }}</title></rect>
+    <text class="fname" x="{{ l.x }}" y="26" text-anchor="middle">{{ l.name[:18] }}</text>
+    <text class="fkind {{ l.kind }}" x="{{ l.x }}" y="41" text-anchor="middle">{{ l.kind }}</text>
+  {% if l.link_arg %}</a>{% endif %}
+  {% endfor %}
+  {# steps: one arrow per step, top to bottom #}
+  {% for s in d.steps %}
+  {% if s.self %}
+  <path class="fstep" d="M {{ s.x1 }} {{ s.y - 8 }} C {{ s.x1 + 34 }} {{ s.y - 8 }},
+    {{ s.x1 + 34 }} {{ s.y + 8 }}, {{ s.x1 + 6 }} {{ s.y + 8 }}" fill="none"
+    marker-end="url(#farr)"/>
+  <text class="flabel" x="{{ s.x1 }}" y="{{ s.y - 14 }}" text-anchor="middle">{{ s.label }}</text>
+  {% else %}
+  {% set xe = s.x2 + (7 if s.x2 < s.x1 else -7) %}
+  <circle class="fdot" cx="{{ s.x1 }}" cy="{{ s.y }}" r="3.5"/>
+  <line class="fstep" x1="{{ s.x1 }}" y1="{{ s.y }}" x2="{{ xe }}" y2="{{ s.y }}"
+        marker-end="url(#farr)"/>
+  <line class="fstepflow" x1="{{ s.x1 }}" y1="{{ s.y }}" x2="{{ xe }}" y2="{{ s.y }}"/>
+  <text class="flabel" x="{{ ((s.x1 + s.x2) / 2) | round | int }}" y="{{ s.y - 6 }}"
+        text-anchor="middle">{{ s.label }}</text>
+  {% endif %}
+  {% if s.freq %}
+  <text class="ffreq" x="{{ ((s.x1 + s.x2) / 2) | round | int }}" y="{{ s.y + 13 }}"
+        text-anchor="middle">{{ s.freq }}</text>
+  {% endif %}
+  {% endfor %}
+</svg>
+{% if d.note %}<p class="muted">{{ d.note }}</p>{% endif %}
+</div>
+{% endif %}
+{%- endmacro %}

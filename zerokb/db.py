@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS services (
     name TEXT UNIQUE NOT NULL,
     path TEXT,
     status TEXT NOT NULL DEFAULT 'active',      -- active | decommissioned
-    kind TEXT NOT NULL DEFAULT 'internal',      -- internal | external
+    kind TEXT NOT NULL DEFAULT 'internal',      -- internal | external | testrepo | infra
     score REAL NOT NULL DEFAULT 0,
     phase TEXT NOT NULL DEFAULT 'mapped',       -- per-service phase machine
     updated_at REAL
@@ -45,7 +45,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_files ON files(COALESCE(service_id, -1), pa
 CREATE TABLE IF NOT EXISTS entities (
     id INTEGER PRIMARY KEY,
     service_id INTEGER REFERENCES services(id),
-    kind TEXT NOT NULL,      -- module|class|function|route|topic|table|job|external_service|flow|decision
+    kind TEXT NOT NULL,      -- module|class|function|route|topic|table|job|external_service|flow|decision|repo
     name TEXT NOT NULL,
     qualname TEXT,
     file_id INTEGER REFERENCES files(id),
@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS edges (
 );
 
 CREATE TABLE IF NOT EXISTS chunks (
-    id TEXT PRIMARY KEY,                         -- stable: sha1(service:path:start)
+    id TEXT PRIMARY KEY,                         -- stable: sha1(service:path:occurrence:text)
     file_id INTEGER REFERENCES files(id),
     line_start INTEGER NOT NULL,
     line_end INTEGER NOT NULL,
@@ -88,7 +88,7 @@ CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
 
 CREATE TABLE IF NOT EXISTS claims (
     id INTEGER PRIMARY KEY,
-    type TEXT NOT NULL,        -- behavior|semantics|flow|contract|story_fact|suspicion|doc_fact
+    type TEXT NOT NULL,        -- behavior|semantics|flow|contract|story_fact|suspicion|doc_fact|definition
     stakes TEXT NOT NULL DEFAULT 'low',          -- low | high | bug
     service_id INTEGER REFERENCES services(id),
     entity_ids TEXT NOT NULL DEFAULT '[]',       -- JSON list of entity ids
@@ -176,12 +176,39 @@ CREATE TABLE IF NOT EXISTS artifacts (
 );
 CREATE INDEX IF NOT EXISTS idx_artifacts_kind ON artifacts(kind, status);
 
+CREATE TABLE IF NOT EXISTS feedback (
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL DEFAULT 'service_card',   -- service_card | general
+    service_id INTEGER REFERENCES services(id),
+    instruction TEXT NOT NULL,                   -- operator's change request
+    selected_text TEXT,                          -- the exact text flagged
+    page_url TEXT,                               -- where it was flagged
+    status TEXT NOT NULL DEFAULT 'open',         -- open | applied | dismissed
+    created_at REAL,
+    applied_at REAL
+);
+
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
     kind TEXT NOT NULL,        -- task_done|claim_confirmed|canary_result|phase_change|...
     data TEXT NOT NULL DEFAULT '{}'
 );
+
+-- operator-seeded questions the pipeline must answer in detail (workspace/
+-- questions.yaml and the web UI both insert here; question_answer tasks
+-- consume; answers re-checked when the claims they cite change)
+CREATE TABLE IF NOT EXISTS questions (
+    id INTEGER PRIMARY KEY,
+    text TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'web',          -- web | file
+    status TEXT NOT NULL DEFAULT 'open',         -- open | answered | partial | dismissed
+    answer TEXT,                                 -- rendered markdown-ish answer
+    claim_ids TEXT NOT NULL DEFAULT '[]',        -- confirmed claims the answer cites
+    created_at REAL,
+    answered_at REAL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_questions ON questions(text);
 """
 
 
@@ -197,7 +224,23 @@ def connect(db_path: str | Path, create: bool = True) -> sqlite3.Connection:
     con.execute("PRAGMA synchronous=NORMAL")
     if create:
         con.executescript(SCHEMA)
+        _migrate(con)
     return con
+
+
+# columns added after a table first shipped — CREATE IF NOT EXISTS won't add
+# them to existing DBs, so patch them in explicitly
+_COLUMN_MIGRATIONS = [
+    ("feedback", "selected_text", "TEXT"),
+    ("feedback", "page_url", "TEXT"),
+]
+
+
+def _migrate(con: sqlite3.Connection) -> None:
+    for table, col, decl in _COLUMN_MIGRATIONS:
+        cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+        if cols and col not in cols:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {decl}")
 
 
 def now() -> float:

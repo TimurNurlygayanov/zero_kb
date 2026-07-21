@@ -38,9 +38,18 @@ def vector_search(
     rows = con.execute(f"SELECT id, embedding FROM chunks {where}", params).fetchall()
     if not rows:
         return []
-    ids = [r["id"] for r in rows]
-    mat = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
-    sims = mat @ query_vec.astype(np.float32)
+    # skip rows embedded with a different model/dimension than the query
+    qv = query_vec.astype(np.float32).reshape(-1)
+    ids, vecs = [], []
+    for r in rows:
+        v = np.frombuffer(r["embedding"], dtype=np.float32)
+        if v.shape == qv.shape:
+            ids.append(r["id"])
+            vecs.append(v)
+    if not vecs:
+        return []
+    mat = np.stack(vecs)
+    sims = mat @ qv
     order = np.argsort(-sims)[:limit]
     return [(ids[i], float(sims[i])) for i in order]
 

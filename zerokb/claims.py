@@ -103,7 +103,84 @@ def record_vote(
     )
     if status == "confirmed":
         log_event(con, "claim_confirmed", claim_id=claim_id)
+    if status == "conflicting":
+        open_conflict(con, claim_id, claim["service_id"], claim["round"])
+    if status in ("refuted", "conflicting"):
+        cascade_claim_change(con, claim_id, status)
     return status
+
+
+def open_conflict(con: sqlite3.Connection, claim_id: int, service_id: int | None,
+                  round: int = 0) -> None:
+    """Conflicting votes are first-class output: record the conflict and seed a
+    judge review that weighs both sides (never silently resolved)."""
+    from .tasks import queue as q  # local import: claims must not depend on tasks
+
+    con.execute(
+        "INSERT OR IGNORE INTO conflicts(claim_a, claim_b, kind, status, notes) "
+        "VALUES(?,?,?,?,?)",
+        (claim_id, claim_id, "contradiction", "open",
+         "independent verifier votes disagree (confirm vs refute)"),
+    )
+    # a claim can conflict again after a later vote (e.g. a challenge refute):
+    # reopen the row and make the review task unique per vote-state
+    con.execute(
+        "UPDATE conflicts SET status='open' WHERE claim_a=? AND claim_b=? "
+        "AND kind='contradiction' AND status='dismissed'",
+        (claim_id, claim_id),
+    )
+    n_votes = con.execute(
+        "SELECT COUNT(*) c FROM votes WHERE claim_id=?", (claim_id,)
+    ).fetchone()["c"]
+    q.enqueue(con, "conflict_review", "judge", service_id,
+              {"claim_id": claim_id, "round": round, "votes": n_votes}, priority=12)
+    log_event(con, "conflict_opened", claim_id=claim_id)
+
+
+def artifacts_backed_by(con: sqlite3.Connection, claim_id: int) -> list[sqlite3.Row]:
+    rows = con.execute(
+        "SELECT * FROM artifacts WHERE claim_ids LIKE ?", (f"%{claim_id}%",)
+    ).fetchall()
+    return [r for r in rows if claim_id in uj(r["claim_ids"], [])]
+
+
+def cascade_claim_change(con: sqlite3.Connection, claim_id: int, new_status: str) -> None:
+    """A claim leaving 'confirmed' pulls its artifacts with it (PLAN §11.3).
+
+    refuted: verified artifacts are archived ("code changed"), drafts rejected.
+    stale/conflicting: verified artifacts drop back to draft for re-verification.
+    Service cards regenerate via the queue instead of changing status.
+    """
+    from .tasks import queue as q  # local import: claims must not depend on tasks
+
+    for a in artifacts_backed_by(con, claim_id):
+        if a["kind"] == "service_card":
+            q.enqueue(con, "service_card", "writer", a["service_id"],
+                      {"stage": "refresh", "claim_id": claim_id}, priority=15)
+            log_event(con, "card_refresh_queued", service_id=a["service_id"],
+                      claim_id=claim_id)
+            continue
+        if new_status == "refuted":
+            to = "archived" if a["status"] == "verified" else "rejected"
+            if a["status"] in ("draft", "verified"):
+                con.execute("UPDATE artifacts SET status=?, updated_at=? WHERE id=?",
+                            (to, now(), a["id"]))
+                log_event(con, "artifact_archived", ref=a["ref"], status=to,
+                          reason="code changed", claim_id=claim_id)
+        elif new_status in ("stale", "conflicting") and a["status"] == "verified":
+            con.execute("UPDATE artifacts SET status='draft', updated_at=? WHERE id=?",
+                        (now(), a["id"]))
+            log_event(con, "artifact_redrafted", ref=a["ref"], claim_id=claim_id)
+
+    # question answers citing this claim are no longer trustworthy — reopen so
+    # the orchestrator seeds a fresh question_answer pass on the next update
+    for qr in con.execute(
+        "SELECT id, claim_ids FROM questions WHERE status IN ('answered','partial') "
+        "AND claim_ids LIKE ?", (f"%{claim_id}%",),
+    ).fetchall():
+        if claim_id in uj(qr["claim_ids"], []):
+            con.execute("UPDATE questions SET status='open' WHERE id=?", (qr["id"],))
+            log_event(con, "question_reopened", question_id=qr["id"], claim_id=claim_id)
 
 
 def votes_needed(con: sqlite3.Connection, claim_id: int, vc: VerificationConfig) -> int:

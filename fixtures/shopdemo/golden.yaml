@@ -2,11 +2,50 @@
 # The eval runs the real pipeline (real models) on the fixture and scores the
 # result against these — so prompt changes are regression-tested, not
 # vibes-tested. Edit thresholds if you make the fixture bigger.
+#
+# Recall checks (did we find what is really there) AND precision checks
+# (did we stay quiet about what is not there) — a prompt change that floods
+# the KB with plausible noise must FAIL this eval, not pass it.
 expect:
   phases_done: [orders-service, notifications-service]
   flows_contain_any: ["order-events", "order"]
+
+  # --- recall floors ---
   min_confirmed_claims: 8
   min_stories: 1
   min_test_cases: 1
-  bug_keywords_any: ["order_id", "atomic", "race", "contract", "concurrent"]
+  # Specific facts that must appear among confirmed claims (lowercase substring).
+  claims_contain_all: ["order-events", "/orders"]
+
+  # Each planted bug must be matched by a SINGLE bug report containing all of
+  # `all` and at least one of `any` (lowercase substrings).
+  bugs_expected:
+    - name: kafka contract mismatch (producer id vs consumer order_id)
+      all: ["order_id"]
+      any: ["contract", "mismatch", "keyerror", "expects", "field"]
+    - name: check-then-act race in pay_order
+      all: ["pay"]
+      any: ["race", "concurrent", "same time", "twice", "double"]
+
+  # --- precision ceilings ---
+  # The fixture plants exactly 2 bugs; a flood of extra "bugs" is a funnel
+  # regression even if the planted ones are among them.
+  max_bugs: 8
+  # Ceilings against dedup regressions on a two-service fixture.
+  max_stories: 25
+  max_test_cases: 60
+  # Anti-hallucination: billing-api is an external (closed) service — the KB
+  # must never describe its internals. None of these may appear in any
+  # confirmed claim or verified artifact.
+  forbidden_phrases:
+    - "billing-api checks"
+    - "billing-api validates"
+    - "billing-api stores"
+    - "inside billing-api"
+    - "billing database"
+
+  # --- pipeline health ---
   max_invalid_citations_ratio: 0.3
+  # The verifier must catch at least this share of injected canary claims,
+  # otherwise its confirmations are rubber stamps.
+  min_canary_catch_rate: 0.8

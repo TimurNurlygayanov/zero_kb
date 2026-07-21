@@ -5,7 +5,11 @@ verified knowledge base: per-service descriptions, user stories, test cases, a c
 matrix, and a list of suspected bugs/conflicts — produced by many small iterations of a
 local LLM (Ollama) over days, with aggressive anti-hallucination controls.
 
-Status: **PLAN — not yet implemented.** Execute milestones M0..M6 in order.
+Status: **implemented** (M0–M6 plus later additions: glossary, infra repos,
+narrative service cards, feedback loop, conflict review, challenge pass,
+state-transition test cases, live dashboard, dependency graph). This file
+remains the design reference; where code and plan disagreed the code has been
+brought back in line — see README for the operator view.
 
 ---
 

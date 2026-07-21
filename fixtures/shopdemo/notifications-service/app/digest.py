@@ -1,9 +1,18 @@
 """Daily digest job."""
 
-from celery import shared_task
+from celery import Celery, shared_task
+from celery.schedules import crontab
 
 from .mailer import send_email
 from .store import conn
+
+app = Celery("notifications")
+app.conf.beat_schedule = {
+    "send-daily-digest": {
+        "task": "app.digest.send_daily_digest",
+        "schedule": crontab(hour=6, minute=0),
+    },
+}
 
 
 @shared_task

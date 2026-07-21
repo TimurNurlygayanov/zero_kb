@@ -26,11 +26,17 @@ def gather_status(con) -> dict:
         f"{r['kind']}:{r['status']}": r["c"]
         for r in con.execute("SELECT kind, status, COUNT(*) c FROM artifacts GROUP BY kind, status")
     }
-    # throughput over last hour
+    # throughput over last hour, split by model role (task_done events carry
+    # type+role; older DBs may lack the role field — those count as extractor)
     hour_ago = now() - 3600
-    done_last_hour = con.execute(
-        "SELECT COUNT(*) c FROM events WHERE kind='task_done' AND ts > ?", (hour_ago,)
-    ).fetchone()["c"]
+    per_role = {"extractor": 0, "judge": 0, "writer": 0}
+    done_last_hour = 0
+    for r in con.execute(
+        "SELECT data FROM events WHERE kind='task_done' AND ts > ?", (hour_ago,)
+    ).fetchall():
+        done_last_hour += 1
+        role = uj(r["data"]).get("role") or "extractor"
+        per_role[role] = per_role.get(role, 0) + 1
     open_tasks = tasks.get("pending", 0) + tasks.get("leased", 0)
     eta_hours = round(open_tasks / done_last_hour, 1) if done_last_hour else None
     # canary health
@@ -44,16 +50,40 @@ def gather_status(con) -> dict:
         "AND e.kind IN ('module','route','topic','table','job') "
         "AND NOT EXISTS (SELECT 1 FROM claims c2 WHERE c2.entity_ids LIKE '%' || e.id || '%')"
     ).fetchone()["c"]
+    # citation validator health: share of citations the validator rejected
+    cit = con.execute(
+        "SELECT COUNT(*) total, COALESCE(SUM(valid), 0) ok FROM citations"
+    ).fetchone()
+    cit_total, cit_ok = cit["total"], cit["ok"]
+    # latest refuted claims — what the verifier just shot down
+    refutations = [
+        {"text": r["text"][:160], "service": r["service_name"]}
+        for r in con.execute(
+            "SELECT c.text, s.name AS service_name FROM claims c "
+            "LEFT JOIN services s ON s.id=c.service_id "
+            "WHERE c.status='refuted' AND c.is_canary=0 "
+            "ORDER BY c.updated_at DESC LIMIT 5"
+        ).fetchall()
+    ]
     return {
         "services": [dict(s) for s in services],
         "claims": claims,
         "tasks": tasks,
         "artifacts": artifacts,
         "tasks_per_hour": done_last_hour,
+        "tasks_per_hour_by_role": per_role,
         "open_tasks": open_tasks,
         "eta_hours": eta_hours,
         "canary": {"caught": canary_caught, "total": canary_total},
         "unexplored_entities": unexplored,
+        "stale_claims": claims.get("stale", 0),
+        "citations": {
+            "total": cit_total,
+            "rejected": cit_total - cit_ok,
+            "rejection_pct": round(100 * (cit_total - cit_ok) / cit_total)
+            if cit_total else 0,
+        },
+        "recent_refutations": refutations,
     }
 
 

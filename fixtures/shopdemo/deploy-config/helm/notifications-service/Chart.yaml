@@ -1,0 +1,4 @@
+apiVersion: v2
+name: notifications-service
+description: Deployment chart for notifications-service
+version: 0.2.0

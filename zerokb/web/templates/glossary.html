@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% from "_evidence.html" import evidence %}
+{% block title %}Glossary{% endblock %}
+{% block content %}
+<h1>Glossary</h1>
+<p class="lead">Domain terms mined from the code and docs. Every definition is
+verified against the code it cites.</p>
+
+{% if not terms %}<p class="muted">No verified terms yet.</p>{% endif %}
+
+{% for t in terms %}
+<div class="card" id="t-{{ t.slug }}">
+  <strong>{{ t.term }}</strong>
+  {% for a in t.aliases %}<code class="muted">{{ a }}</code> {% endfor %}
+  {% if t.service_name %}<span class="chip">{{ t.service_name }}</span>{% endif %}
+  <p>{{ t.definition }}</p>
+  {{ evidence(t.citations, link) }}
+</div>
+{% endfor %}
+{% endblock %}

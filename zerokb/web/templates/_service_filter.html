@@ -1,0 +1,25 @@
+{% macro service_filter(names) -%}
+{% if names %}
+<div class="filterbar">
+  <label for="svc-filter" class="muted">Service:</label>
+  <select id="svc-filter">
+    <option value="">all services</option>
+    {% for n in names %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+  </select>
+</div>
+<script>
+document.getElementById('svc-filter').addEventListener('change', function () {
+  var want = this.value;
+  document.querySelectorAll('[data-services]').forEach(function (card) {
+    var svcs = card.getAttribute('data-services').split('|');
+    card.style.display = (!want || svcs.indexOf(want) !== -1) ? '' : 'none';
+  });
+  // hide flow headings whose cards are all filtered out
+  document.querySelectorAll('section.flow-group').forEach(function (g) {
+    var visible = g.querySelectorAll('[data-services]:not([style*="none"])');
+    g.style.display = visible.length ? '' : 'none';
+  });
+});
+</script>
+{% endif %}
+{%- endmacro %}

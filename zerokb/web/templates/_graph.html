@@ -1,0 +1,46 @@
+{% macro dep_graph(g, link) -%}
+{% if g %}
+<svg class="depgraph" viewBox="0 0 720 {{ g.height }}" role="img"
+     aria-label="Dependency graph for {{ g.center }}" preserveAspectRatio="xMidYMid meet">
+  <defs>
+    <marker id="arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7"
+            markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 8 4 L 0 8 z" class="garrow"/>
+    </marker>
+  </defs>
+  {% set cy = (g.height / 2) | round | int %}
+
+  {# upstream: left column, arrows into the center #}
+  {% for n in g.upstream %}
+  {% set y = 12 + loop.index0 * 46 %}
+  {% if n.slug %}<a href="{{ link('service', n.slug) }}">{% endif %}
+    <rect class="gbox {{ n.kind }}" x="8" y="{{ y }}" width="200" height="40" rx="6"/>
+    <text class="gname" x="18" y="{{ y + 17 }}">{{ n.name[:26] }}</text>
+    <text class="glabel" x="18" y="{{ y + 32 }}">{{ (n.labels | join(', '))[:30] }}</text>
+  {% if n.slug %}</a>{% endif %}
+  <line class="gline" x1="208" y1="{{ y + 20 }}" x2="276" y2="{{ cy }}" marker-end="url(#arr)"/>
+  {% endfor %}
+  {% if g.up_more %}
+  <text class="glabel" x="18" y="{{ 12 + (g.upstream | length) * 46 + 16 }}">+{{ g.up_more }} more</text>
+  {% endif %}
+
+  {# this service, center #}
+  <rect class="gbox center" x="280" y="{{ cy - 20 }}" width="160" height="40" rx="6"/>
+  <text class="gname center" x="360" y="{{ cy + 5 }}" text-anchor="middle">{{ g.center[:20] }}</text>
+
+  {# downstream: right column, arrows out of the center #}
+  {% for n in g.downstream %}
+  {% set y = 12 + loop.index0 * 46 %}
+  <line class="gline" x1="444" y1="{{ cy }}" x2="508" y2="{{ y + 20 }}" marker-end="url(#arr)"/>
+  {% if n.slug %}<a href="{{ link('service', n.slug) }}">{% endif %}
+    <rect class="gbox {{ n.kind }}" x="512" y="{{ y }}" width="200" height="40" rx="6"/>
+    <text class="gname" x="522" y="{{ y + 17 }}">{{ n.name[:26] }}</text>
+    <text class="glabel" x="522" y="{{ y + 32 }}">{{ (n.labels | join(', '))[:30] }}</text>
+  {% if n.slug %}</a>{% endif %}
+  {% endfor %}
+  {% if g.down_more %}
+  <text class="glabel" x="522" y="{{ 12 + (g.downstream | length) * 46 + 16 }}">+{{ g.down_more }} more</text>
+  {% endif %}
+</svg>
+{% endif %}
+{%- endmacro %}

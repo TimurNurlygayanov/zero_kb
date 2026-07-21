@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import re
 import sqlite3
 from pathlib import Path
 
 from ..config import Config
-from ..db import uj
+from ..db import log_event, uj
 from ..index.search import get_chunks, hybrid_search, render_chunks
 from ..llm.client import OllamaClient
 from ..style import load_banned_phrases
@@ -44,6 +46,8 @@ class Ctx:
         self.templates: dict[str, OutputTemplate] = load_all(find_templates_dir(cfg))
         self.banned = load_banned_phrases(self.prompts_dir)
         self._prompt_cache: dict[str, str] = {}
+        self._prompt_hashes: dict[str, str] = {}
+        self.used_prompts: dict[str, str] = {}  # prompts used by the current task
         self._embed_ok: bool | None = None
 
     # -- prompts --------------------------------------------------------------
@@ -53,11 +57,17 @@ class Ctx:
         # kwargs) may legitimately be called "name", "kind", etc.
         if _template not in self._prompt_cache:
             p = self.prompts_dir / f"{_template}.md"
-            self._prompt_cache[_template] = p.read_text(encoding="utf-8")
+            raw = p.read_text(encoding="utf-8")
+            self._prompt_cache[_template] = raw
+            self._prompt_hashes[_template] = hashlib.sha1(raw.encode()).hexdigest()[:8]
+        self.used_prompts[_template] = self._prompt_hashes[_template]
         text = self._prompt_cache[_template]
         for k, v in kwargs.items():
             text = text.replace("{{" + k + "}}", str(v))
         return text
+
+    def reset_used_prompts(self) -> None:
+        self.used_prompts = {}
 
     def system(self) -> str:
         return self.prompt("system_base", language=self.cfg.style.language)
@@ -79,6 +89,18 @@ class Ctx:
         """Hybrid retrieval; `skip` offsets results so verifier runs see varied context."""
         ids = hybrid_search(self.con, query, self._query_vec(query), limit + skip)
         return get_chunks(self.con, ids[skip : skip + limit])
+
+    def retrieve_varied(self, query: str, vote_index: int, limit: int = 8) -> list[sqlite3.Row]:
+        """Independent retrieval per vote round. When the skip slices past the
+        result list (short corpora), fall back to a query variation instead of
+        handing the verifier an empty context."""
+        rows = self.retrieve(query, limit=limit, skip=vote_index * 2)
+        if rows or vote_index == 0:
+            return rows
+        words = [w for w in re.findall(r"[A-Za-z0-9_]+", query) if len(w) > 3]
+        alt = " ".join(words[vote_index % 2 :: 2][:8]) or query
+        log_event(self.con, "retrieval_fallback", vote_index=vote_index, query=alt[:120])
+        return self.retrieve(alt, limit=limit)
 
     def entity_chunks(self, entity: sqlite3.Row, limit: int = 6) -> list[sqlite3.Row]:
         """Chunks covering the entity's own lines, plus related ones by name."""

@@ -27,6 +27,10 @@ def _steps_of(fields: dict) -> list[str]:
         v = fields.get(key)
         if isinstance(v, list):
             return [str(s) for s in v]
+    # bug reports keep their trigger scenario here, not under "steps"
+    trigger = fields.get("how_to_trigger_it")
+    if isinstance(trigger, str) and trigger.strip():
+        return [trigger]
     return []
 
 
@@ -36,15 +40,28 @@ def is_duplicate(
     title: str,
     fields: dict,
     embedding: np.ndarray | None = None,
+    service_id: int | None = None,
+    flow_entity_id: int | None = None,
 ) -> tuple[bool, str]:
-    """Returns (duplicate?, reason). Compared against existing artifacts of same kind."""
+    """Returns (duplicate?, reason). Compared against existing artifacts of same kind.
+
+    When a scope is given (stories/test cases), only artifacts from the same
+    flow or the same service count as candidates — a happy-path test for one
+    service is not a duplicate of a happy-path test for another. Bugs pass no
+    scope: the same defect seen from two services must still merge.
+    """
     new_tokens = _tokens(title + " " + " ".join(_steps_of(fields)))
     new_steps = [_tokens(s) for s in _steps_of(fields)]
 
+    where = "kind=? AND status != 'rejected'"
+    params: list = [kind]
+    if service_id is not None or flow_entity_id is not None:
+        where += (" AND (COALESCE(flow_entity_id,-1)=COALESCE(?,-2)"
+                  " OR COALESCE(service_id,-1)=COALESCE(?,-2))")
+        params += [flow_entity_id, service_id]
     rows = con.execute(
-        "SELECT id, ref, title, fields, embedding FROM artifacts "
-        "WHERE kind=? AND status != 'rejected'",
-        (kind,),
+        f"SELECT id, ref, title, fields, embedding FROM artifacts WHERE {where}",
+        params,
     ).fetchall()
     for r in rows:
         old_fields = uj(r["fields"])

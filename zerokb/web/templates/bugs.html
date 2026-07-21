@@ -26,6 +26,26 @@
 <p class="muted">{{ report.over_cap }} more confirmed bugs over the report cap — raise budgets.bug_report_cap to see them.</p>
 {% endif %}
 
+{% if conflicts %}
+<h2>Conflicts</h2>
+<p class="lead">Confirmed claims that contradict each other, or contracts that
+do not match. Recorded, never silently resolved.</p>
+<div class="tablewrap">
+<table>
+<tr><th>Kind</th><th>Status</th><th>Claim A</th><th>Claim B</th><th>Notes</th></tr>
+{% for k in conflicts %}
+<tr>
+  <td><span class="chip">{{ k.kind }}</span></td>
+  <td><span class="chip {{ 'red' if k.status == 'open' else '' }}">{{ k.status }}</span></td>
+  <td>{% if k.service_a %}<span class="chip">{{ k.service_a }}</span> {% endif %}{{ k.text_a or '—' }}</td>
+  <td>{% if k.service_b %}<span class="chip">{{ k.service_b }}</span> {% endif %}{{ k.text_b or '—' }}</td>
+  <td class="muted">{{ k.notes or '' }}</td>
+</tr>
+{% endfor %}
+</table>
+</div>
+{% endif %}
+
 {% if report.raw_suspicions %}
 <details>
 <summary>Raw suspicions that did not survive the funnel ({{ report.raw_suspicions | length }})</summary>

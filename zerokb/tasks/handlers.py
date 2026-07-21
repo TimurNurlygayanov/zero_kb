@@ -7,24 +7,30 @@ until their backing claims confirm). They never write files — DB only.
 from __future__ import annotations
 
 import json
+import re
 
 from .. import artifacts as art
 from .. import claims as claims_mod
+from .. import feedback as fb
 from ..db import j, log_event, now, uj
 from ..dedup import is_duplicate
+from ..index.search import get_chunks
 from ..llm.schemas import (
-    BoundaryOut, BranchModelOut, BugConfirmOut, CategoryOut, ContractOut,
-    CoverageOut, FlowOut, ModuleSummaryOut, StoryOut, SuspicionsOut,
-    TestCaseOut, TopicResolutionOut, VerdictOut,
+    BoundaryOut, BranchModelOut, BugConfirmOut, CategoryOut, ConflictReviewOut,
+    ContractOut, CoverageOut, FlowOut, GlossaryOut, ModuleSummaryOut,
+    QuestionAnswerOut, StoryOut, SuspicionsOut, TestCaseOut, TopicResolutionOut,
+    VerdictOut,
 )
-from ..style import check_text, word_cap_for
+from ..style import check_text, find_vague
 from ..testdesign import combination_label, pairwise
-from ..verify.citations import validate_citations
+from ..verify.citations import ResolvedCitation, validate_citations
 from ..verify.verifier import handle_verify_claim
+from .chains import chain_key
 
 
-def _prov(task, extra=None) -> dict:
-    p = {"task_id": task["id"], "task_type": task["type"], "round": task["round"]}
+def _prov(ctx, task, extra=None) -> dict:
+    p = {"task_id": task["id"], "task_type": task["type"], "round": task["round"],
+         "prompts": dict(ctx.used_prompts)}  # name -> sha1[:8] of each prompt used
     p.update(extra or {})
     return p
 
@@ -35,7 +41,7 @@ def _store_claims(ctx, task, service_id, entity_ids, claim_outs, *, type, stakes
         resolved, ok = validate_citations(ctx.con, c.citations)
         cid = claims_mod.create_claim(
             ctx.con, type=type, stakes=stakes, text=c.text, service_id=service_id,
-            entity_ids=entity_ids, resolved_citations=resolved, provenance=_prov(task),
+            entity_ids=entity_ids, resolved_citations=resolved, provenance=_prov(ctx, task),
         )
         if cid:
             ids.append(cid)
@@ -140,47 +146,286 @@ def _structure_text(ctx, service_id: int) -> str:
     return "\n".join(parts) or "(nothing found)"
 
 
-def _style_gated_text(ctx, text: str, kind: str) -> str:
-    cap = word_cap_for(kind, ctx.cfg.style)
+def _style_gated_text(ctx, text: str, cap: int) -> tuple[str, bool]:
+    """Returns (text, overflow). After 2 shorten attempts the text still ships
+    (availability over polish) but the overflow is recorded, never silent."""
     for _ in range(2):
         report = check_text(text, cap, ctx.cfg.style, ctx.banned)
         if report.ok:
-            return text
+            return text, False
         text = ctx.client.chat(
             "writer", ctx.system(),
             ctx.prompt("shorten", problems="; ".join(report.problems[:5]),
                        text=text, max_words=cap, language=ctx.cfg.style.language),
         )
-    return text
+    report = check_text(text, cap, ctx.cfg.style, ctx.banned)
+    if not report.ok:
+        log_event(ctx.con, "style_overflow", words=len(text.split()), cap=cap,
+                  problems="; ".join(report.problems[:3]))
+    return text, not report.ok
+
+
+def _service_tier(ctx, service_id: int) -> tuple[str, int]:
+    """Deterministic complexity tier -> (tier, word cap). Small services get a
+    short summary; complex ones get room to walk through their workflows."""
+    name = ctx.service_name(service_id)
+    entry = ctx.con.execute(
+        "SELECT COUNT(*) c FROM entities WHERE service_id=? AND status='active' "
+        "AND kind IN ('route','job')", (service_id,),
+    ).fetchone()["c"]
+    entry += sum(
+        1 for t in ctx.con.execute(
+            "SELECT meta FROM entities WHERE kind='topic' AND status='active'"
+        ).fetchall()
+        if name in (uj(t["meta"]).get("producers", []) + uj(t["meta"]).get("consumers", []))
+    )
+    total = ctx.con.execute(
+        "SELECT COUNT(*) c FROM entities WHERE service_id=? AND status='active'",
+        (service_id,),
+    ).fetchone()["c"]
+    st = ctx.cfg.style
+    if total >= 60 or entry >= 15:
+        return "large", st.max_words_service_large
+    if total < 15 and entry < 5:
+        return "small", st.max_words_service_small
+    return "medium", st.max_words_service_page
+
+
+DEPTH_GUIDANCE = {
+    "small": (
+        "This is a SMALL service. One engaging paragraph: the problem it solves and "
+        "how, in plain words, facts woven in. Then one concrete example of it doing "
+        "its job. No section headings. Stop there."
+    ),
+    "medium": (
+        "This is a MEDIUM service. Open with the problem it solves and its role among "
+        "the other services. Then 2-4 '## ' sections for its main workflows, each "
+        "walking one request or event end to end with real route/topic names and the "
+        "user stories it enables. Close with what data it owns and who it talks to."
+    ),
+    "large": (
+        "This is a LARGE, central service. Open with the problem it solves and why it "
+        "matters. Then one '## ' section per main workflow below: what triggers it "
+        "(business action first), what happens step by step, what can branch or fail, "
+        "which user stories it enables, and a concrete example with real names. "
+        "Mention the services it works with by name."
+    ),
+}
+
+
+def _service_stories_text(ctx, service_id: int) -> str:
+    """Verified user stories, grouped by flow — the writer weaves them into the
+    workflow sections instead of the reader finding them only in a table."""
+    lines = []
+    for r in ctx.con.execute(
+        "SELECT a.title, a.fields, a.priority, e.name AS flow_name FROM artifacts a "
+        "LEFT JOIN entities e ON e.id=a.flow_entity_id "
+        "WHERE a.kind='story' AND a.service_id=? AND a.status='verified' "
+        "ORDER BY a.priority, a.id LIMIT 20", (service_id,),
+    ).fetchall():
+        f = uj(r["fields"])
+        flow = f.get("flow") or r["flow_name"] or "ungrouped"
+        lines.append(f"- [{flow}] {r['title']}: {f.get('story', '')}")
+    return "\n".join(lines) or "(no stories yet)"
+
+
+def _service_flows_text(ctx, service_name: str) -> str:
+    """Confirmed flows this service takes part in, with steps — workflow raw
+    material for medium/large cards. Empty at the first (early) card pass."""
+    lines = []
+    for f in ctx.con.execute(
+        "SELECT * FROM entities WHERE kind='flow' AND status='active' ORDER BY score DESC"
+    ).fetchall():
+        meta = uj(f["meta"])
+        if service_name not in meta.get("services", []):
+            continue
+        confirmed = ctx.con.execute(
+            "SELECT COUNT(*) c FROM claims WHERE type='flow' AND status='confirmed' "
+            "AND entity_ids LIKE ?", (f"%{f['id']}%",),
+        ).fetchone()["c"]
+        if not confirmed:
+            continue
+        lines.append(f"- {f['name']}: {meta.get('summary', '')}")
+        for i, s in enumerate(meta.get("steps", [])[:10]):
+            lines.append(f"    {i + 1}. {s}")
+    return "\n".join(lines) or "(no flows mapped yet)"
+
+
+def _neighbors_text(ctx, service_id: int, service_name: str) -> str:
+    """Services on the other side of shared topics, plus infra repos that
+    deploy/configure this one."""
+    neighbors: set[str] = set()
+    for t in ctx.con.execute(
+        "SELECT meta FROM entities WHERE kind='topic' AND status='active'"
+    ).fetchall():
+        meta = uj(t["meta"])
+        touching = set(meta.get("producers", []) + meta.get("consumers", []))
+        if service_name in touching:
+            neighbors |= touching - {service_name}
+    parts = []
+    if neighbors:
+        parts.append("Talks to (via topics): " + ", ".join(sorted(neighbors)))
+    infra = [
+        r["name"] for r in ctx.con.execute(
+            "SELECT e.name, e.meta FROM entities e JOIN services s ON s.id=e.service_id "
+            "WHERE e.kind='repo' AND s.kind='infra' AND e.status='active'"
+        ).fetchall()
+        if service_name in uj(r["meta"]).get("manages", [])
+    ]
+    if infra:
+        parts.append("Deployed/configured by: " + ", ".join(sorted(infra)))
+    return "\n".join(parts) or "(none known)"
+
+
+def _feedback_text(ctx, service_id: int) -> str:
+    lines = []
+    for r in fb.active_for_service(ctx.con, service_id):
+        line = f"- {r['instruction']}"
+        if r["selected_text"]:
+            line += f' (the operator selected this text: "{r["selected_text"][:150]}")'
+        lines.append(line)
+    return "\n".join(lines) or "(none)"
 
 
 def handle_service_card(ctx, task) -> dict:
     service_id = task["service_id"]
+    name = ctx.service_name(service_id)
+    tier, cap = _service_tier(ctx, service_id)
     claims = ctx.confirmed_claims(service_id, limit=80)
     text = ctx.client.chat(
         "writer", ctx.system(),
-        ctx.prompt("service_card", service=ctx.service_name(service_id),
+        ctx.prompt("service_card", service=name,
                    claims=ctx.claims_text(claims), structure=_structure_text(ctx, service_id),
-                   language=ctx.cfg.style.language,
-                   max_words=ctx.cfg.style.max_words_service_page),
+                   flows=_service_flows_text(ctx, name),
+                   stories=_service_stories_text(ctx, service_id),
+                   neighbors=_neighbors_text(ctx, service_id, name),
+                   feedback=_feedback_text(ctx, service_id),
+                   depth_guidance=DEPTH_GUIDANCE[tier],
+                   language=ctx.cfg.style.language, max_words=cap),
     )
-    text = _style_gated_text(ctx, text, "service_card")
+    text, overflow = _style_gated_text(ctx, text, cap)
+    fields = {"text": text, "tier": tier}
+    if overflow:
+        fields["style_overflow"] = True
+    existing = ctx.con.execute(
+        "SELECT id FROM artifacts WHERE kind='service_card' AND service_id=?", (service_id,)
+    ).fetchone()
+    if existing:
+        ctx.con.execute(
+            "UPDATE artifacts SET fields=?, claim_ids=?, updated_at=? WHERE id=?",
+            (j(fields), j([c["id"] for c in claims]), now(), existing["id"]),
+        )
+    else:
+        art.create_artifact(
+            ctx.con, kind="service_card", service_id=service_id,
+            service_name=name, flow_entity_id=None,
+            priority=None, title=name,
+            fields=fields, claim_ids=[c["id"] for c in claims], status="verified",
+        )
+    applied = fb.mark_applied(ctx.con, service_id)
+    return {"words": len(text.split()), "tier": tier, "feedback_applied": applied}
+
+
+def handle_infra_card(ctx, task) -> dict:
+    """Describe an infra repo (CI / deployment / config — not a service):
+    what it manages and how it relates to the services, from its own files."""
+    service_id = task["service_id"]
+    name = ctx.service_name(service_id)
+    repo = ctx.con.execute(
+        "SELECT * FROM entities WHERE service_id=? AND kind='repo'", (service_id,)
+    ).fetchone()
+    meta = uj(repo["meta"]) if repo else {}
+    rows = ctx.con.execute(
+        "SELECT c.*, f.path AS file_path FROM chunks c JOIN files f ON f.id=c.file_id "
+        "WHERE f.service_id=? AND c.status='active' ORDER BY f.path LIMIT 12",
+        (service_id,),
+    ).fetchall()
+    cap = ctx.cfg.style.max_words_service_page
+    text = ctx.client.chat(
+        "writer", ctx.system(),
+        ctx.prompt("infra_card", repo=name,
+                   markers=", ".join(meta.get("markers", [])) or "(none detected)",
+                   manages=", ".join(meta.get("manages", [])) or "(no services referenced)",
+                   context=ctx.context_block(rows),
+                   feedback=_feedback_text(ctx, service_id),
+                   language=ctx.cfg.style.language, max_words=cap),
+    )
+    text, overflow = _style_gated_text(ctx, text, cap)
+    fields = {"text": text, "tier": "infra",
+              "markers": meta.get("markers", []), "manages": meta.get("manages", [])}
+    if overflow:
+        fields["style_overflow"] = True
     existing = ctx.con.execute(
         "SELECT id FROM artifacts WHERE kind='service_card' AND service_id=?", (service_id,)
     ).fetchone()
     if existing:
         ctx.con.execute(
             "UPDATE artifacts SET fields=?, updated_at=? WHERE id=?",
-            (j({"text": text}), now(), existing["id"]),
+            (j(fields), now(), existing["id"]),
         )
     else:
         art.create_artifact(
-            ctx.con, kind="service_card", service_id=service_id,
-            service_name=ctx.service_name(service_id), flow_entity_id=None,
-            priority=None, title=ctx.service_name(service_id),
-            fields={"text": text}, claim_ids=[c["id"] for c in claims], status="verified",
+            ctx.con, kind="service_card", service_id=service_id, service_name=name,
+            flow_entity_id=None, priority=None, title=name,
+            fields=fields, claim_ids=[], status="verified",
         )
-    return {"words": len(text.split())}
+    applied = fb.mark_applied(ctx.con, service_id)
+    return {"words": len(text.split()), "feedback_applied": applied}
+
+
+# -- glossary ------------------------------------------------------------------
+
+def _norm_term(t: str) -> str:
+    return " ".join(t.lower().replace("_", " ").replace("-", " ").split())
+
+
+def _known_terms(ctx) -> set[str]:
+    known: set[str] = set()
+    for r in ctx.con.execute(
+        "SELECT data FROM claims WHERE type='definition' AND is_canary=0 "
+        "AND status IN ('unverified','confirmed')"
+    ).fetchall():
+        d = uj(r["data"])
+        known.add(_norm_term(d.get("term", "")))
+        known.update(_norm_term(a) for a in d.get("aliases", []))
+    return known
+
+
+def handle_glossary(ctx, task) -> dict:
+    """Mine domain terms this service uses; each definition becomes a claim
+    that goes through the normal adversarial verification before it renders."""
+    service_id = task["service_id"]
+    claims = ctx.confirmed_claims(service_id, limit=60)
+    rows = ctx.retrieve(f"{ctx.service_name(service_id)} domain terms status types", limit=6)
+    out = ctx.client.extract(
+        "extractor", ctx.system(),
+        ctx.prompt("glossary", service=ctx.service_name(service_id),
+                   claims=ctx.claims_text(claims),
+                   structure=_structure_text(ctx, service_id),
+                   context=ctx.context_block(rows)),
+        GlossaryOut,
+    )
+    known = _known_terms(ctx)
+    created = 0
+    for t in out.terms:
+        term = t.term.strip()
+        if not term or _norm_term(term) in known:
+            continue
+        resolved, ok = validate_citations(ctx.con, t.citations)
+        if not ok:
+            continue
+        cid = claims_mod.create_claim(
+            ctx.con, type="definition", stakes="low",
+            text=f"In this system, '{term}' means: {t.definition.strip()}",
+            service_id=service_id, entity_ids=[],
+            resolved_citations=resolved, provenance=_prov(ctx, task),
+            data={"term": term, "definition": t.definition.strip(),
+                  "aliases": [a.strip() for a in t.aliases if a.strip()]},
+        )
+        if cid:
+            known.add(_norm_term(term))
+            created += 1
+    return {"terms": created}
 
 
 # -- phase: flows --------------------------------------------------------------
@@ -217,8 +462,58 @@ def handle_topic_resolve(ctx, task) -> dict:
     return {"resolved": None}
 
 
+def _known_names(ctx, involved: list[str]) -> set[str]:
+    names = set(involved)
+    for r in ctx.con.execute(
+        "SELECT name FROM entities WHERE status='active' "
+        "AND kind IN ('topic','table','job','external_service')"
+    ).fetchall():
+        names.add(r["name"])
+    for r in ctx.con.execute("SELECT name FROM services").fetchall():
+        names.add(r["name"])
+    return names
+
+
+def _structured_steps(ctx, out: FlowOut, involved: list[str]) -> list[dict]:
+    """Keep only diagram steps whose actor AND target are real mapped names —
+    invented systems never reach the web's SVG renderer."""
+    names = _known_names(ctx, involved)
+    steps = []
+    for s in out.steps_structured[:10]:
+        if s.actor in names and s.target in names:
+            steps.append({"actor": s.actor, "action": s.action, "target": s.target})
+        else:
+            log_event(ctx.con, "structured_step_dropped", actor=s.actor, target=s.target)
+    return steps
+
+
+def _upsert_flow_entity(ctx, qualname: str, name: str, meta: dict, score: float) -> int:
+    existing = ctx.con.execute(
+        "SELECT id FROM entities WHERE kind='flow' AND qualname=? AND service_id IS NULL",
+        (qualname,),
+    ).fetchone()
+    if existing:
+        ctx.con.execute("UPDATE entities SET meta=? WHERE id=?", (j(meta), existing["id"]))
+        return existing["id"]
+    return ctx.con.execute(
+        "INSERT INTO entities(service_id, kind, name, qualname, meta, score) "
+        "VALUES(NULL, 'flow', ?, ?, ?, ?)", (name, qualname, j(meta), score),
+    ).lastrowid
+
+
+def _flow_claims_for(ctx, involved: list[str], limit: int = 15):
+    claims = []
+    for sid_row in ctx.con.execute(
+        "SELECT id FROM services WHERE name IN (%s)" % ",".join("?" * len(involved)), involved
+    ).fetchall() if involved else []:
+        claims += ctx.confirmed_claims(sid_row["id"], limit=limit)
+    return claims
+
+
 def handle_flow(ctx, task) -> dict:
     payload = uj(task["payload"])
+    if "hops" in payload:
+        return _handle_chain_flow(ctx, task, payload)
     subject_entity = ctx.entity(payload["entity_id"])  # topic or route
     if subject_entity is None:
         return {"skipped": True}
@@ -238,20 +533,17 @@ def handle_flow(ctx, task) -> dict:
             seen = {r["id"] for r in rows}
             rows += [r for r in ctx.entity_chunks(oent, limit=3) if r["id"] not in seen]
 
-    claims = []
-    for sid_row in ctx.con.execute(
-        "SELECT id FROM services WHERE name IN (%s)" % ",".join("?" * len(involved)), involved
-    ).fetchall() if involved else []:
-        claims += ctx.confirmed_claims(sid_row["id"], limit=15)
-
+    claims = _flow_claims_for(ctx, involved)
     _, out = ctx.client.two_step(
         "extractor", "extractor", ctx.system(),
         ctx.prompt("flow", subject=f"{subject_entity['kind']} '{subject_entity['name']}'",
                    services=", ".join(involved) or "?",
                    boundaries=_boundary_block(ctx, involved, [subject_entity["id"]],
                                               mention_text=subject_entity["name"]),
+                   chain="(none — single-subject flow)",
                    context=ctx.context_block(rows[:10]), claims=ctx.claims_text(claims)),
-        "Extract the flow as structured data (name, summary, steps, citations).",
+        "Extract the flow as structured data (name, summary, steps, "
+        "steps_structured, citations).",
         FlowOut,
     )
     resolved, ok = validate_citations(ctx.con, out.citations)
@@ -260,29 +552,132 @@ def handle_flow(ctx, task) -> dict:
         return {"rejected": "invalid citations"}
 
     flow_qual = f"flow:{out.name.lower().replace(' ', '-')[:40]}"
-    flow_meta = j({"summary": out.summary, "steps": out.steps, "services": involved,
-                   "subject_entity": subject_entity["id"]})
-    existing = ctx.con.execute(
-        "SELECT id FROM entities WHERE kind='flow' AND qualname=? AND service_id IS NULL",
-        (flow_qual,),
-    ).fetchone()
-    if existing:
-        flow_id = existing["id"]
-        ctx.con.execute("UPDATE entities SET meta=? WHERE id=?", (flow_meta, flow_id))
-    else:
-        flow_id = ctx.con.execute(
-            "INSERT INTO entities(service_id, kind, name, qualname, meta, score) "
-            "VALUES(NULL, 'flow', ?, ?, ?, ?)",
-            (out.name, flow_qual, flow_meta, subject_entity["score"]),
-        ).lastrowid
+    flow_meta = {"summary": out.summary, "steps": out.steps, "services": involved,
+                 "subject_entity": subject_entity["id"],
+                 "steps_structured": _structured_steps(ctx, out, involved)}
+    flow_id = _upsert_flow_entity(ctx, flow_qual, out.name, flow_meta,
+                                  subject_entity["score"])
     cid = claims_mod.create_claim(
         ctx.con, type="flow", stakes="high",
         text=f"Flow '{out.name}': " + " -> ".join(out.steps),
         service_id=None, entity_ids=[flow_id, subject_entity["id"]],
-        resolved_citations=resolved, provenance=_prov(task),
+        resolved_citations=resolved, provenance=_prov(ctx, task),
         data={"flow_entity_id": flow_id},
     )
     return {"flow": out.name, "claim": cid}
+
+
+def _chain_block(hops: list[dict]) -> str:
+    lines = []
+    for i, h in enumerate(hops):
+        via = f"--{h['via_edge']}--> " if h["via_edge"] else ""
+        freq = f" [runs: {h['frequency']}]" if h.get("frequency") else ""
+        lines.append(f"{i + 1}. {via}{h['kind']} '{h['name']}'{freq}")
+    return "\n".join(lines)
+
+
+def _chain_hop_entities(ctx, hops: list[dict]):
+    """The code behind each hop: the tables/topics/jobs themselves plus the
+    modules on the connecting edges. Resolved by name (not id) so a re-map
+    never invalidates a chain payload."""
+    ents, seen = [], set()
+
+    def add(rows):
+        for r in rows:
+            if r["id"] not in seen:
+                seen.add(r["id"])
+                ents.append(r)
+
+    for i, h in enumerate(hops):
+        if h["kind"] in ("table", "topic", "job"):
+            add(ctx.con.execute(
+                "SELECT * FROM entities WHERE kind=? AND name=? AND status='active'",
+                (h["kind"], h["name"])).fetchall())
+            continue
+        svc = ctx.con.execute(
+            "SELECT id FROM services WHERE name=?", (h["name"],)).fetchone()
+        if svc is None:
+            continue
+        nbrs = [hops[k]["name"] for k in (i - 1, i + 1)
+                if 0 <= k < len(hops) and hops[k]["kind"] in ("table", "topic")]
+        for nb in nbrs:
+            add(ctx.con.execute(
+                "SELECT m.* FROM edges e JOIN entities m ON m.id=e.src "
+                "JOIN entities r ON r.id=e.dst "
+                "WHERE e.kind IN ('reads','writes','produces') AND m.service_id=? "
+                "AND r.name=? AND r.kind IN ('table','topic')", (svc["id"], nb)).fetchall())
+            add(ctx.con.execute(
+                "SELECT m.* FROM edges e JOIN entities m ON m.id=e.dst "
+                "JOIN entities r ON r.id=e.src "
+                "WHERE e.kind='consumes' AND m.service_id=? "
+                "AND r.name=? AND r.kind='topic'", (svc["id"], nb)).fetchall())
+    return ents
+
+
+def _handle_chain_flow(ctx, task, payload: dict) -> dict:
+    """A deterministic multi-hop chain (payload['hops']) becomes one flow: the
+    LLM describes the real logic hop by hop, frequencies included."""
+    hops = payload["hops"]
+    involved = sorted({h.get("service", h["name"]) for h in hops
+                       if h["kind"] in ("service", "job")})
+    rows = []
+    for ent in _chain_hop_entities(ctx, hops):
+        seen = {r["id"] for r in rows}
+        rows += [r for r in ctx.entity_chunks(ent, limit=2) if r["id"] not in seen]
+    claims = _flow_claims_for(ctx, involved, limit=10)
+    chain_names = " -> ".join(h["name"] for h in hops)
+
+    _, out = ctx.client.two_step(
+        "extractor", "extractor", ctx.system(),
+        ctx.prompt("flow", subject=f"chain '{chain_names}'",
+                   services=", ".join(involved),
+                   boundaries=_boundary_block(ctx, involved, [], mention_text=chain_names),
+                   chain=_chain_block(hops),
+                   context=ctx.context_block(rows[:12]), claims=ctx.claims_text(claims)),
+        "Extract the flow as structured data (name, summary, steps, "
+        "steps_structured, citations).",
+        FlowOut,
+    )
+    resolved, ok = validate_citations(ctx.con, out.citations)
+    if not ok:
+        log_event(ctx.con, "claim_rejected", reason="flow_citations", flow=out.name)
+        return {"rejected": "invalid citations"}
+
+    flow_qual = f"flow:chain-{payload.get('chain_key') or chain_key(hops)}"
+    score = ctx.con.execute(
+        "SELECT MAX(score) m FROM services WHERE name IN (%s)"
+        % ",".join("?" * len(involved)), involved,
+    ).fetchone()["m"] or 0
+    flow_meta = {"summary": out.summary, "steps": out.steps, "services": involved,
+                 "chain": hops,
+                 "steps_structured": _structured_steps(ctx, out, involved)}
+    flow_id = _upsert_flow_entity(ctx, flow_qual, out.name, flow_meta, score)
+    cid = claims_mod.create_claim(
+        ctx.con, type="flow", stakes="high",
+        text=f"Flow '{out.name}': " + " -> ".join(out.steps),
+        service_id=None, entity_ids=[flow_id],
+        resolved_citations=resolved, provenance=_prov(ctx, task),
+        data={"flow_entity_id": flow_id},
+    )
+    return {"flow": out.name, "claim": cid, "chain_hops": len(hops)}
+
+
+_SHAPE_PATTERNS = [
+    r"class \w+\(\s*BaseModel",            # Pydantic model
+    r"@dataclass",                          # dataclass
+    r"\{\s*[\"'][\w.-]+[\"']\s*:",          # dict literal with a constant key
+    r"\[\s*[\"'][\w.-]+[\"']\s*\]",         # constant-key subscript read
+    r"\.get\(\s*[\"'][\w.-]+[\"']",         # constant-key .get() read
+]
+
+
+def _shapes_explicit(rows) -> bool:
+    """Pragmatic PLAN §13.5 check: payload shape counts as explicit only when
+    the chunks show literal keys or a schema class — never dynamic dicts."""
+    import re as _re
+
+    text = "\n".join(r["text"] for r in rows)
+    return any(_re.search(p, text) for p in _SHAPE_PATTERNS)
 
 
 def handle_contract_check(ctx, task) -> dict:
@@ -306,13 +701,23 @@ def handle_contract_check(ctx, task) -> dict:
                 rows += ctx.retrieve(f"{m['path']} {topic['name']} {direction}", limit=3)
         return rows or ctx.retrieve(f"{topic['name']} {direction}", limit=4)
 
+    producer_rows = _side_chunks("send produce")
+    consumer_rows = _side_chunks("read consume handle")
+    # the judge may only compare shapes it can actually see — dynamic dicts are
+    # reported honestly as a coverage gap, never judged into invented mismatches
+    if not (_shapes_explicit(producer_rows) and _shapes_explicit(consumer_rows)):
+        meta["contract"] = "unknown"
+        ctx.con.execute("UPDATE entities SET meta=? WHERE id=?", (j(meta), topic["id"]))
+        log_event(ctx.con, "contract_unknown", topic=topic["name"])
+        return {"verdict": "unknown contract", "reason": "payload shapes not explicit"}
+
     _, out = ctx.client.two_step(
         "judge", "judge", ctx.system(),
         ctx.prompt("contract_check", topic=topic["name"],
                    producer_service=", ".join(producers),
                    consumer_service=", ".join(consumers),
-                   producer_context=ctx.context_block(_side_chunks("send produce")),
-                   consumer_context=ctx.context_block(_side_chunks("read consume handle"))),
+                   producer_context=ctx.context_block(producer_rows),
+                   consumer_context=ctx.context_block(consumer_rows)),
         "Extract the contract comparison as structured data.",
         ContractOut,
     )
@@ -323,7 +728,7 @@ def handle_contract_check(ctx, task) -> dict:
                 ctx.con, type="suspicion", stakes="bug",
                 text=f"Contract mismatch on topic '{topic['name']}': {out.detail}",
                 service_id=None, entity_ids=[topic["id"]],
-                resolved_citations=resolved, provenance=_prov(task),
+                resolved_citations=resolved, provenance=_prov(ctx, task),
                 data={"category": "contract", "sent": out.sent_fields, "read": out.read_fields},
             )
             return {"mismatch": out.detail, "claim": cid}
@@ -413,6 +818,47 @@ def _docs_context(ctx, query: str) -> str:
     return ctx.context_block(rows) if rows else "(no docs found)"
 
 
+def _samples_block(ctx, mention_text: str) -> str:
+    """Real message payload samples the mapper mined into topic meta
+    (`samples`, `publish_triggers`) — lets writers state realistic payloads.
+    Degrades to a placeholder when the mapper found none."""
+    lines = []
+    for t in ctx.con.execute(
+        "SELECT name, meta FROM entities WHERE kind='topic' AND status='active'"
+    ).fetchall():
+        if t["name"] not in mention_text:
+            continue
+        meta = uj(t["meta"])
+        for s in (meta.get("samples") or [])[:3]:
+            if isinstance(s, dict) and s.get("fields"):
+                line = f"- message on '{t['name']}': fields {s['fields']}"
+                if s.get("producer"):
+                    line += f" (produced by {s['producer']})"
+                lines.append(line)
+        for trig in (meta.get("publish_triggers") or [])[:3]:
+            lines.append(f"- '{t['name']}' is published when: {trig}")
+    return "\n".join(lines) or "(no message samples known)"
+
+
+def _table_sample_chunks(ctx, mention_text: str, limit: int = 3):
+    """Reference data-dump chunks for tables named in the flow
+    (table meta.sample_chunk_ids, mined by the mapper when present)."""
+    ids: list[str] = []
+    for t in ctx.con.execute(
+        "SELECT name, meta FROM entities WHERE kind='table' AND status='active'"
+    ).fetchall():
+        if t["name"] in mention_text:
+            ids += [str(c) for c in (uj(t["meta"]).get("sample_chunk_ids") or [])]
+    return get_chunks(ctx.con, ids[:limit]) if ids else []
+
+
+VAGUE_COMPLAINT = (
+    "\n\nYour previous attempt was rejected as too vague: it said '{phrase}'. "
+    "Name the exact route/topic/table, the exact fields and the values they "
+    "change to, and the observable outcome."
+)
+
+
 def handle_user_story(ctx, task) -> dict:
     payload = uj(task["payload"])
     flow = ctx.entity(payload["flow_entity_id"])
@@ -426,21 +872,34 @@ def handle_user_story(ctx, task) -> dict:
     if not flow_claims:
         return {"skipped": "flow not confirmed yet"}
 
-    _, out = ctx.client.two_step(
-        "writer", "writer", ctx.system(),
-        ctx.prompt("user_story", flow_name=flow["name"], flow_summary=meta.get("summary", ""),
-                   flow_steps="\n".join(f"{i+1}. {s}" for i, s in enumerate(meta.get("steps", []))),
-                   claims=ctx.claims_text(flow_claims),
-                   docs=_docs_context(ctx, flow["name"]),
-                   boundaries=_boundary_block(
-                       ctx, meta.get("services", []),
-                       [meta.get("subject_entity")] if meta.get("subject_entity") else [],
-                       mention_text=flow["name"] + " " + " ".join(meta.get("steps", []))),
-                   language=ctx.cfg.style.language,
-                   max_words=ctx.cfg.style.max_words_story),
-        "Extract the single user story as structured data.",
-        StoryOut,
-    )
+    mention = flow["name"] + " " + " ".join(meta.get("steps", []))
+    base_prompt = ctx.prompt(
+        "user_story", flow_name=flow["name"], flow_summary=meta.get("summary", ""),
+        flow_steps="\n".join(f"{i+1}. {s}" for i, s in enumerate(meta.get("steps", []))),
+        claims=ctx.claims_text(flow_claims),
+        docs=_docs_context(ctx, flow["name"]),
+        samples=_samples_block(ctx, mention),
+        boundaries=_boundary_block(
+            ctx, meta.get("services", []),
+            [meta.get("subject_entity")] if meta.get("subject_entity") else [],
+            mention_text=mention),
+        language=ctx.cfg.style.language,
+        max_words=ctx.cfg.style.max_words_story)
+    complaint, vague = "", []
+    for _ in range(3):  # 1 attempt + max 2 vague-bounce retries
+        _, out = ctx.client.two_step(
+            "writer", "writer", ctx.system(), base_prompt + complaint,
+            "Extract the single user story as structured data.",
+            StoryOut,
+        )
+        vague = find_vague(
+            f"As a {out.role}, I want {out.want}, so that {out.so_that}. "
+            + " ".join(out.steps))
+        if not vague:
+            break
+        log_event(ctx.con, "vague_bounced", artifact_kind="story",
+                  phrases="; ".join(vague))
+        complaint = VAGUE_COMPLAINT.format(phrase=vague[0])
     resolved, ok = validate_citations(ctx.con, out.citations)
     if not ok:
         return {"rejected": "invalid citations"}
@@ -451,8 +910,12 @@ def handle_user_story(ctx, task) -> dict:
         "priority": None, "story": f"As a {out.role}, I want {out.want}, so that {out.so_that}.",
         "main_steps": out.steps,
     }
+    if vague:  # shipped anyway after 2 retries — flagged, never silent
+        fields["vague"] = True
+        log_event(ctx.con, "vague_shipped", artifact_kind="story", title=out.title[:80])
     emb = _embed_or_none(ctx, out.title + " " + " ".join(out.steps))
-    dup, reason = is_duplicate(ctx.con, "story", out.title, fields, emb)
+    dup, reason = is_duplicate(ctx.con, "story", out.title, fields, emb,
+                               service_id=task["service_id"], flow_entity_id=flow["id"])
     if dup:
         log_event(ctx.con, "artifact_deduped", artifact_kind="story", reason=reason)
         return {"deduped": reason}
@@ -469,7 +932,7 @@ def handle_user_story(ctx, task) -> dict:
              + "; ".join(out.steps),
         service_id=sid_row["id"] if sid_row else None,
         entity_ids=[flow["id"]], resolved_citations=resolved,
-        provenance=_prov(task),
+        provenance=_prov(ctx, task),
     )
     aid, ref = art.create_artifact(
         ctx.con, kind="story", service_id=sid_row["id"] if sid_row else None,
@@ -540,23 +1003,34 @@ def handle_test_case(ctx, task) -> dict:
     fmeta = uj(flow["meta"]) if flow else {}
     sfields = uj(story["fields"])
 
+    mention = (" ".join(fmeta.get("steps", []))
+               + " " + " ".join(sfields.get("main_steps", []))
+               + " " + (flow["name"] if flow else ""))
     rows = ctx.retrieve(f"{story['title']} {combination}", limit=8)
-    _, out = ctx.client.two_step(
-        "writer", "writer", ctx.system(),
-        ctx.prompt("test_case", story=f"{story['title']}: {sfields.get('story','')}",
-                   combination=combination,
-                   flow_steps="\n".join(fmeta.get("steps", [])),
-                   boundaries=_boundary_block(
-                       ctx, fmeta.get("services", []),
-                       mention_text=" ".join(fmeta.get("steps", []))
-                       + " " + " ".join(sfields.get("main_steps", []))
-                       + " " + (flow["name"] if flow else "")),
-                   context=ctx.context_block(rows),
-                   language=ctx.cfg.style.language,
-                   max_words=ctx.cfg.style.max_words_test_case),
-        "Extract the single test case as structured data.",
-        TestCaseOut,
-    )
+    seen = {r["id"] for r in rows}
+    rows += [r for r in _table_sample_chunks(ctx, mention) if r["id"] not in seen]
+    base_prompt = ctx.prompt(
+        "test_case", story=f"{story['title']}: {sfields.get('story','')}",
+        combination=combination,
+        flow_steps="\n".join(fmeta.get("steps", [])),
+        boundaries=_boundary_block(ctx, fmeta.get("services", []), mention_text=mention),
+        samples=_samples_block(ctx, mention),
+        context=ctx.context_block(rows),
+        language=ctx.cfg.style.language,
+        max_words=ctx.cfg.style.max_words_test_case)
+    complaint, vague = "", []
+    for _ in range(3):  # 1 attempt + max 2 vague-bounce retries
+        _, out = ctx.client.two_step(
+            "writer", "writer", ctx.system(), base_prompt + complaint,
+            "Extract the single test case as structured data.",
+            TestCaseOut,
+        )
+        vague = find_vague(out.expected)
+        if not vague:
+            break
+        log_event(ctx.con, "vague_bounced", artifact_kind="test_case",
+                  phrases="; ".join(vague))
+        complaint = VAGUE_COMPLAINT.format(phrase=vague[0])
     resolved, ok = validate_citations(ctx.con, out.citations)
     if not ok:
         return {"rejected": "invalid citations"}
@@ -566,8 +1040,14 @@ def handle_test_case(ctx, task) -> dict:
         "steps": out.steps, "expected_result": out.expected,
         "automated": "no", "combination": combination,
     }
+    if vague:  # shipped anyway after 2 retries — flagged, never silent
+        fields["vague"] = True
+        log_event(ctx.con, "vague_shipped", artifact_kind="test_case",
+                  title=out.title[:80])
     emb = _embed_or_none(ctx, out.title + " " + " ".join(out.steps))
-    dup, reason = is_duplicate(ctx.con, "test_case", out.title, fields, emb)
+    dup, reason = is_duplicate(ctx.con, "test_case", out.title, fields, emb,
+                               service_id=story["service_id"],
+                               flow_entity_id=story["flow_entity_id"])
     if dup:
         log_event(ctx.con, "artifact_deduped", artifact_kind="test_case", reason=reason)
         return {"deduped": reason}
@@ -575,7 +1055,7 @@ def handle_test_case(ctx, task) -> dict:
         ctx.con, type="story_fact", stakes="high",
         text=f"Test case '{out.title}' ({combination}): expected result — {out.expected}",
         service_id=story["service_id"], entity_ids=[story["flow_entity_id"] or 0],
-        resolved_citations=resolved, provenance=_prov(task),
+        resolved_citations=resolved, provenance=_prov(ctx, task),
     )
     aid, ref = art.create_artifact(
         ctx.con, kind="test_case", service_id=story["service_id"],
@@ -602,7 +1082,7 @@ def handle_coverage_map(ctx, task) -> dict:
         (tc["service_id"],),
     ).fetchall()
     if not test_files:
-        art.update_fields(ctx.con, tc["id"], {"automated": "no"})
+        art.update_fields(ctx.con, tc["id"], {"automated": "no", "automated_checked": True})
         return {"automated": "no", "reason": "no test files in service"}
     rows = []
     for tf in test_files:
@@ -620,9 +1100,10 @@ def handle_coverage_map(ctx, task) -> dict:
     if out.covered in ("yes", "partial"):
         level = out.level if out.level in ("unit", "integration", "e2e") else "unit"
         value = level if out.covered == "yes" else "partial"
-        art.update_fields(ctx.con, tc["id"], {"automated": value, "automated_ref": out.test_ref})
+        art.update_fields(ctx.con, tc["id"], {"automated": value, "automated_ref": out.test_ref,
+                                              "automated_checked": True})
     else:
-        art.update_fields(ctx.con, tc["id"], {"automated": "no"})
+        art.update_fields(ctx.con, tc["id"], {"automated": "no", "automated_checked": True})
     return {"automated": value}
 
 
@@ -684,7 +1165,7 @@ def handle_bug_hunt(ctx, task) -> dict:
         cid = claims_mod.create_claim(
             ctx.con, type="suspicion", stakes="bug", text=s.text,
             service_id=service_id, entity_ids=[e["id"] for e in ents[:3]],
-            resolved_citations=resolved, provenance=_prov(task),
+            resolved_citations=resolved, provenance=_prov(ctx, task),
             data={"category": s.category},
         )
         if cid:
@@ -699,7 +1180,7 @@ def handle_bug_confirm(ctx, task) -> dict:
     if claim is None or claim["type"] != "suspicion" or claim["status"] not in ("unverified", "stale"):
         return {"skipped": True}
     data = uj(claim["data"])
-    rows = ctx.retrieve(claim["text"], limit=6, skip=payload.get("vote_index", 0) * 2)
+    rows = ctx.retrieve_varied(claim["text"], payload.get("vote_index", 0), limit=6)
     cited = ctx.con.execute(
         "SELECT c.*, f.path AS file_path FROM citations ct JOIN chunks c ON c.id=ct.chunk_id "
         "LEFT JOIN files f ON f.id=c.file_id WHERE ct.claim_id=?", (claim["id"],),
@@ -707,10 +1188,14 @@ def handle_bug_confirm(ctx, task) -> dict:
     seen = {r["id"] for r in rows}
     rows += [r for r in cited if r["id"] not in seen]
 
-    out = ctx.client.extract(
-        "judge", ctx.system(),
+    # two-step: free-text "prove it's fine" analysis, then a small extraction
+    _, out = ctx.client.two_step(
+        "judge", "judge", ctx.system(),
         ctx.prompt("bug_confirm", category=data.get("category", "other"),
                    suspicion=claim["text"], context=ctx.context_block(rows)),
+        "Extract the verdict ('real_concern' or 'code_is_fine'), the defense "
+        "found, the concrete trigger, severity, and expected vs actual as "
+        "structured data.",
         BugConfirmOut,
     )
     is_real = out.verdict.strip().lower().startswith("real") and out.trigger.strip()
@@ -759,6 +1244,64 @@ def handle_categorize(ctx, task) -> dict:
     return {"flow": None}
 
 
+# -- operator questions --------------------------------------------------------
+
+def _relevant_claims(ctx, question: str, limit: int = 12):
+    """Confirmed claims ranked by plain token overlap with the question —
+    the claims half of the hybrid retrieval for answers."""
+    qt = {w for w in re.findall(r"[a-z0-9_]+", question.lower()) if len(w) > 2}
+    scored = []
+    for r in ctx.confirmed_claims(limit=500):
+        ct = {w for w in re.findall(r"[a-z0-9_]+", r["text"].lower()) if len(w) > 2}
+        n = len(qt & ct)
+        if n:
+            scored.append((-n, r["id"], r))
+    scored.sort(key=lambda x: x[:2])
+    return [r for _, _, r in scored[:limit]]
+
+
+def handle_question_answer(ctx, task) -> dict:
+    """Answer one operator-seeded question from code + confirmed claims only.
+    Citations are validated like any claim; the answer never speculates.
+    'answered' only when the model marks it complete — else 'partial' and the
+    orchestrator retries once the confirmed-claims count grows."""
+    payload = uj(task["payload"])
+    qrow = ctx.con.execute(
+        "SELECT * FROM questions WHERE id=?", (payload["question_id"],)).fetchone()
+    if qrow is None or qrow["status"] in ("answered", "dismissed"):
+        return {"skipped": True}
+    claims = _relevant_claims(ctx, qrow["text"])
+    rows = ctx.retrieve(qrow["text"], limit=10)
+    _, out = ctx.client.two_step(
+        "judge", "judge", ctx.system(),
+        ctx.prompt("question_answer", question=qrow["text"],
+                   claims=ctx.claims_text(claims) or "(no confirmed claims yet)",
+                   context=ctx.context_block(rows),
+                   language=ctx.cfg.style.language,
+                   max_words=ctx.cfg.style.max_words_question_answer),
+        "Extract the answer as structured data (answer, unknown, complete, citations).",
+        QuestionAnswerOut,
+    )
+    resolved, ok = validate_citations(ctx.con, out.citations)
+    if not ok or not resolved:
+        log_event(ctx.con, "question_rejected", question_id=qrow["id"],
+                  reason="invalid citations")
+        return {"rejected": "invalid citations"}
+    answer, _ = _style_gated_text(ctx, out.answer,
+                                  ctx.cfg.style.max_words_question_answer)
+    if out.unknown.strip():
+        answer += f"\n\nUnknown: {out.unknown.strip()}"
+    answer += "\n\nEvidence:\n" + "\n".join(
+        f"- {c.file_path}:{c.line_start}-{c.line_end}" for c in resolved)
+    status = "answered" if out.complete else "partial"
+    ctx.con.execute(
+        "UPDATE questions SET answer=?, claim_ids=?, status=?, answered_at=? WHERE id=?",
+        (answer, j([c["id"] for c in claims]), status, now(), qrow["id"]),
+    )
+    log_event(ctx.con, "question_answered", question_id=qrow["id"], status=status)
+    return {"question": qrow["id"], "status": status, "words": len(answer.split())}
+
+
 # -- story / test case verification (artifact-backed claims) -------------------
 
 def handle_story_verify(ctx, task) -> dict:
@@ -772,7 +1315,7 @@ def handle_story_verify(ctx, task) -> dict:
     body = f"{a['title']}\n{fields.get('story','')}\nSteps: {'; '.join(fields.get('main_steps', fields.get('steps', [])))}"
     if a["kind"] == "test_case":
         body += f"\nExpected: {fields.get('expected_result','')}"
-    rows = ctx.retrieve(body, limit=8, skip=payload.get("vote_index", 0) * 2)
+    rows = ctx.retrieve_varied(body, payload.get("vote_index", 0), limit=8)
     out = ctx.client.extract(
         "judge", ctx.system(),
         ctx.prompt(prompt_name, story=body, test_case=body, context=ctx.context_block(rows)),
@@ -787,10 +1330,136 @@ def handle_story_verify(ctx, task) -> dict:
         )
     if status == "confirmed":
         art.set_status(ctx.con, a["id"], "verified")
-    elif status in ("refuted", "conflicting"):
+    elif status == "refuted":
         art.set_status(ctx.con, a["id"], "rejected")
         log_event(ctx.con, "artifact_rejected", ref=a["ref"], reason=out.reasoning[:200])
+    # 'conflicting' leaves the artifact in draft — the conflict_review task
+    # seeded by record_vote owns the resolution
     return {"verdict": verdict, "artifact_status": status}
+
+
+# -- conflicts & red team ------------------------------------------------------
+
+def _cited_chunks(ctx, claim_id: int):
+    return ctx.con.execute(
+        "SELECT c.*, f.path AS file_path FROM citations ct JOIN chunks c ON c.id=ct.chunk_id "
+        "LEFT JOIN files f ON f.id=c.file_id WHERE ct.claim_id=?", (claim_id,),
+    ).fetchall()
+
+
+def _set_conflict_status(ctx, claim_id: int, status: str, notes: str) -> None:
+    ctx.con.execute(
+        "UPDATE conflicts SET status=?, notes=? "
+        "WHERE claim_a=? AND claim_b=? AND kind='contradiction'",
+        (status, notes[:300], claim_id, claim_id),
+    )
+
+
+def handle_conflict_review(ctx, task) -> dict:
+    """Weigh both sides of a confirm/refute split (PLAN task 12b): resolve the
+    claim, or promote the contradiction into the bug funnel as a suspicion."""
+    payload = uj(task["payload"])
+    claim = ctx.con.execute(
+        "SELECT * FROM claims WHERE id=?", (payload["claim_id"],)
+    ).fetchone()
+    if claim is None or claim["status"] != "conflicting":
+        return {"skipped": True}
+    votes = ctx.con.execute(
+        "SELECT verdict, reasoning FROM votes WHERE claim_id=? ORDER BY id", (claim["id"],)
+    ).fetchall()
+    confirm_ev = "\n".join(
+        f"- {v['reasoning']}" for v in votes if v["verdict"] == "confirm") or "(none)"
+    refute_ev = "\n".join(
+        f"- {v['reasoning']}" for v in votes if v["verdict"] == "refute") or "(none)"
+    rows = ctx.retrieve_varied(claim["text"], vote_index=len(votes), limit=6)
+    cited = _cited_chunks(ctx, claim["id"])
+    seen = {r["id"] for r in rows}
+    rows += [r for r in cited if r["id"] not in seen]
+
+    _, out = ctx.client.two_step(
+        "judge", "judge", ctx.system(),
+        ctx.prompt("conflict_review", claim=claim["text"],
+                   confirm_evidence=confirm_ev, refute_evidence=refute_ev,
+                   context=ctx.context_block(rows)),
+        "Extract the resolution ('confirm', 'refute', or 'suspicion') and 1-2 "
+        "short sentences of reasoning as structured data.",
+        ConflictReviewOut,
+    )
+    res = out.resolution.strip().lower()
+    if res == "confirm":
+        ctx.con.execute("UPDATE claims SET status='confirmed', updated_at=? WHERE id=?",
+                        (now(), claim["id"]))
+        _set_conflict_status(ctx, claim["id"], "dismissed", f"confirmed on review: {out.reasoning}")
+        # backing artifacts stuck in draft become verified with their claim
+        for a in claims_mod.artifacts_backed_by(ctx.con, claim["id"]):
+            if a["kind"] in ("story", "test_case") and a["status"] == "draft":
+                art.set_status(ctx.con, a["id"], "verified")
+    elif res == "refute":
+        ctx.con.execute("UPDATE claims SET status='refuted', updated_at=? WHERE id=?",
+                        (now(), claim["id"]))
+        _set_conflict_status(ctx, claim["id"], "dismissed", f"refuted on review: {out.reasoning}")
+        claims_mod.cascade_claim_change(ctx.con, claim["id"], "refuted")
+    else:
+        # cannot be settled from code — first-class output, into the bug funnel
+        cit_rows = ctx.con.execute(
+            "SELECT * FROM citations WHERE claim_id=? AND valid=1", (claim["id"],)
+        ).fetchall()
+        resolved = [
+            ResolvedCitation(r["chunk_id"], r["quote"], r["file_path"],
+                             r["line_start"], r["line_end"], True)
+            for r in cit_rows
+        ]
+        cid = claims_mod.create_claim(
+            ctx.con, type="suspicion", stakes="bug",
+            text=f"Verifiers disagree and review could not settle it: {claim['text']}",
+            service_id=claim["service_id"], entity_ids=uj(claim["entity_ids"], []),
+            resolved_citations=resolved, provenance=_prov(ctx, task),
+            data={"category": "conflicting_logic", "source_claim": claim["id"]},
+        )
+        _set_conflict_status(ctx, claim["id"], "in_funnel", out.reasoning)
+        log_event(ctx.con, "conflict_promoted", claim_id=claim["id"], suspicion=cid)
+        return {"resolution": "suspicion", "suspicion": cid}
+    log_event(ctx.con, "conflict_resolved", claim_id=claim["id"], resolution=res)
+    return {"resolution": res}
+
+
+def handle_challenge(ctx, task) -> dict:
+    """Red-team pass (PLAN task 13): try hard to break a confirmed claim using
+    retrieval context no prior vote has seen. Refutations go through the normal
+    record_vote path, so artifacts cascade."""
+    payload = uj(task["payload"])
+    claim = ctx.con.execute(
+        "SELECT * FROM claims WHERE id=?", (payload["claim_id"],)
+    ).fetchone()
+    if claim is None or claim["status"] != "confirmed" or claim["is_canary"]:
+        return {"skipped": True}
+    n_votes = ctx.con.execute(
+        "SELECT COUNT(*) c FROM votes WHERE claim_id=?", (claim["id"],)
+    ).fetchone()["c"]
+    entity_names = []
+    for eid in uj(claim["entity_ids"], []):
+        e = ctx.entity(eid)
+        if e:
+            entity_names.append(e["qualname"] or e["name"])
+    query = f"{claim['text']} {' '.join(entity_names)}"
+    rows = ctx.retrieve_varied(query, vote_index=n_votes + 1, limit=6)
+    _, out = ctx.client.two_step(
+        "judge", "judge", ctx.system(),
+        ctx.prompt("challenge", claim=claim["text"],
+                   service=ctx.service_name(claim["service_id"]),
+                   context=ctx.context_block(rows)),
+        "Extract the final verdict ('confirm' or 'refute') and 1-2 short "
+        "sentences of reasoning as structured data.",
+        VerdictOut,
+    )
+    verdict = "confirm" if out.verdict.strip().lower().startswith("confirm") else "refute"
+    status = claims_mod.record_vote(
+        ctx.con, claim["id"], verdict, out.reasoning,
+        ctx.client.role("judge").model, task["id"], ctx.cfg.verification,
+    )
+    if verdict == "refute":
+        log_event(ctx.con, "challenge_refuted", claim_id=claim["id"])
+    return {"verdict": verdict, "claim_status": status}
 
 
 HANDLERS = {
@@ -798,6 +1467,8 @@ HANDLERS = {
     "entity_semantics": handle_entity_semantics,
     "tests_as_source": handle_tests_as_source,
     "service_card": handle_service_card,
+    "infra_card": handle_infra_card,
+    "glossary": handle_glossary,
     "topic_resolve": handle_topic_resolve,
     "flow": handle_flow,
     "contract_check": handle_contract_check,
@@ -809,6 +1480,9 @@ HANDLERS = {
     "bug_hunt": handle_bug_hunt,
     "bug_confirm": handle_bug_confirm,
     "categorize": handle_categorize,
+    "question_answer": handle_question_answer,
     "verify_claim": handle_verify_claim,
     "boundary_interpret": handle_boundary_interpret,
+    "conflict_review": handle_conflict_review,
+    "challenge": handle_challenge,
 }

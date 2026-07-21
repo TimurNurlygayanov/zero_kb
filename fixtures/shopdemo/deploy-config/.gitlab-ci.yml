@@ -1,0 +1,24 @@
+stages:
+  - build
+  - deploy
+
+build-orders:
+  stage: build
+  script:
+    - docker build -t registry.local/orders-service:$CI_COMMIT_SHA orders-service/
+  rules:
+    - changes: [orders-service/**]
+
+build-notifications:
+  stage: build
+  script:
+    - docker build -t registry.local/notifications-service:$CI_COMMIT_SHA notifications-service/
+  rules:
+    - changes: [notifications-service/**]
+
+deploy-staging:
+  stage: deploy
+  script:
+    - helm upgrade --install orders-service helm/orders-service -f helm/orders-service/values.yaml
+    - helm upgrade --install notifications-service helm/notifications-service -f helm/notifications-service/values.yaml
+  environment: staging

@@ -24,7 +24,7 @@ def handle_verify_claim(ctx, task) -> dict:
         if e:
             entity_names.append(e["qualname"] or e["name"])
     query = f"{claim['text']} {' '.join(entity_names)}"
-    rows = ctx.retrieve(query, limit=6, skip=vote_index * 2)
+    rows = ctx.retrieve_varied(query, vote_index, limit=6)
     # always include the cited chunks themselves
     cited = ctx.con.execute(
         "SELECT c.*, f.path AS file_path FROM citations ct "
@@ -34,7 +34,10 @@ def handle_verify_claim(ctx, task) -> dict:
     seen = {r["id"] for r in rows}
     rows += [r for r in cited if r["id"] not in seen]
 
-    out = ctx.client.extract(
+    # two-step: free-text adversarial analysis first, then a small extraction —
+    # reasoning inside the JSON constraint degrades the judge (PLAN §13.6)
+    _, out = ctx.client.two_step(
+        "judge",
         "judge",
         ctx.system(),
         ctx.prompt(
@@ -43,6 +46,8 @@ def handle_verify_claim(ctx, task) -> dict:
             claim=claim["text"],
             context=ctx.context_block(rows),
         ),
+        "Extract the final verdict ('confirm' or 'refute') and 1-2 short "
+        "sentences of reasoning as structured data.",
         VerdictOut,
     )
     verdict = "confirm" if out.verdict.strip().lower().startswith("confirm") else "refute"

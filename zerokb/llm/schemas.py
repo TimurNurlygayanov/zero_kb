@@ -29,10 +29,20 @@ class VerdictOut(BaseModel):
     reasoning: str = Field(description="1-2 short sentences why")
 
 
+class StepEdge(BaseModel):
+    actor: str = Field(description="Who acts: a service/topic/table/job/external name from the given context")
+    action: str = Field(description="What happens, 2-5 plain words, e.g. 'publishes order status'")
+    target: str = Field(description="What is acted on: a service/topic/table/job/external name from the given context")
+
+
 class FlowOut(BaseModel):
     name: str = Field(description="Short business-flow name, e.g. 'Order payment'")
     summary: str = Field(description="1-2 short sentences")
     steps: list[str] = Field(min_length=2, max_length=10)
+    steps_structured: list[StepEdge] = Field(
+        default_factory=list, max_length=10,
+        description="The same flow as actor/action/target records for a diagram; "
+                    "actor and target must be names from the provided context")
     citations: list[Citation] = Field(min_length=1, max_length=6)
 
 
@@ -114,6 +124,23 @@ class BoundaryOut(BaseModel):
     based_on_docs: bool = Field(description="true only if docs (not just naming) support this meaning")
 
 
+class TermOut(BaseModel):
+    term: str = Field(description="The domain term as used in the code/docs, e.g. 'chargeback'")
+    definition: str = Field(description="What it means in THIS system, 1-2 plain short sentences")
+    aliases: list[str] = Field(default_factory=list, max_length=4,
+                               description="Other spellings seen in code, e.g. 'cb', 'charge_back'")
+    citations: list[Citation] = Field(min_length=1, max_length=3)
+
+
+class GlossaryOut(BaseModel):
+    terms: list[TermOut] = Field(default_factory=list, max_length=10)
+
+
+class ConflictReviewOut(BaseModel):
+    resolution: str = Field(description="'confirm', 'refute', or 'suspicion' (cannot be settled from code)")
+    reasoning: str = Field(description="1-2 short sentences why")
+
+
 class CategoryOut(BaseModel):
     flow_name: str = Field(description="Best-matching business flow name from the given list")
 
@@ -121,3 +148,10 @@ class CategoryOut(BaseModel):
 class AnswerOut(BaseModel):
     answer: str = Field(description="Short, plain answer")
     citations: list[Citation] = Field(default_factory=list, max_length=5)
+
+
+class QuestionAnswerOut(BaseModel):
+    answer: str = Field(description="Detailed plain answer built ONLY from the given code and claims")
+    unknown: str = Field(default="", description="What the code/claims do not show, short; empty if nothing")
+    complete: bool = Field(description="true only if the answer fully covers the question")
+    citations: list[Citation] = Field(min_length=1, max_length=6)
